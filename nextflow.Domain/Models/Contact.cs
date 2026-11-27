@@ -1,50 +1,54 @@
-using Nextflow.Domain.Interfaces.Models;
-using Nextflow.Domain.Models.Base;
-using Nextflow.Domain.Dtos;
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
+using Nextflow.Domain.Dtos.Contacts;
+using Nextflow.Domain.Enums;
+using Nextflow.Domain.Interfaces.Domain.Models;
+using Nextflow.Domain.Utils;
 
 namespace Nextflow.Domain.Models;
 
-[Table("contacts")]
-public class Contact : BaseModel, IUpdatable<UpdateContactDto>
+/// <summary>Contato de cliente ou fornecedor (RN-CD05). Exclusão física (decisão 4 de 29/10), por isso não é IDeletable.</summary>
+public class Contact : BaseModel, IOwned, IUpdatable<UpdateContactRequestDto>
 {
-    [ForeignKey("clients")]
-    public Guid? ClientId { get; private set; }
-    public virtual Client? Client { get; private set; }
+    public OwnerTypeEnum OwnerType { get; private set; }
+    public Guid OwnerId { get; private set; }
+    public ContactTypeEnum Type { get; private set; }
+    public string Value { get; private set; } = string.Empty;
+    public bool IsMain { get; private set; }
+    public DateTime? UpdatedAt { get; private set; }
 
-    [ForeignKey("suppliers")]
-    public Guid? SupplierId { get; private set; }
-    public virtual Supplier? Supplier { get; private set; }
-
-    [StringLength(100, MinimumLength = 2, ErrorMessage = "A Descrição do contato deve ter no máximo 100 caracteres e no mínimo 2 caracteres."), Required(ErrorMessage = "A descrição do contato é obrigatório.")]
-    public string Description { get; private set; } = string.Empty;
-
-    [StringLength(15, ErrorMessage = "O telefone deve ter no máximo 15 caracteres.")]
-    public string Fone { get; private set; } = string.Empty;
-
-    [EmailAddress(ErrorMessage = "Formato de e-mail inválido.")]
-    public string Email { get; private set; } = string.Empty;
+    public bool IsPhone => Type is ContactTypeEnum.Phone or ContactTypeEnum.WhatsApp;
 
     public override string Preposition => "o";
     public override string Singular => "contato";
     public override string Plural => "contatos";
 
-    private Contact() : base() { }
+    private Contact() { }
 
-    public Contact(CreateContactDto dto) : base()
+    public Contact(ContactRequestDto dto)
     {
-        ClientId = dto.ClientId;
-        SupplierId = dto.SupplierId;
-        Description = dto.Description;
-        Fone = dto.Fone ?? string.Empty;
-        Email = dto.Email ?? string.Empty;
+        OwnerType = dto.OwnerType;
+        OwnerId = dto.OwnerId;
+        Apply(dto);
     }
 
-    public void Update(UpdateContactDto dto)
+    public void Update(UpdateContactRequestDto dto)
     {
-        Description = dto.Description;
-        Fone = dto.Fone ?? string.Empty;
-        Email = dto.Email ?? string.Empty;
+        Apply(dto);
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    public void SetMain(bool isMain)
+    {
+        if (IsMain == isMain)
+            return;
+
+        IsMain = isMain;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    private void Apply(UpdateContactRequestDto dto)
+    {
+        Type = dto.Type;
+        Value = dto.Type == ContactTypeEnum.Email ? dto.Value.Trim().ToLowerInvariant() : Digits.Only(dto.Value);
+        IsMain = dto.IsMain;
     }
 }

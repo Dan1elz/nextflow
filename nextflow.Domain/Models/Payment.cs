@@ -1,42 +1,26 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Dtos;
+using Nextflow.Domain.Dtos.Orders;
 using Nextflow.Domain.Enums;
-using Nextflow.Domain.Models.Base;
-
-using Nextflow.Domain.Interfaces.Models;
 
 namespace Nextflow.Domain.Models;
 
-[Table("payments")]
-public class Payment : BaseModel, IDeletable
+/// <summary>Pagamento à vista do pedido (RN-VD18). Nunca é editado nem apagado; o valor é o líquido, sem troco.</summary>
+public class Payment : BaseModel
 {
-    public bool IsActive { get; set; } = true;
+    public Guid OrderId { get; private set; }
+    public PaymentMethodEnum Method { get; private set; }
+    public decimal Amount { get; private set; }
 
-    [ForeignKey("sales"), Required(ErrorMessage = "A Venda é obrigatória.")]
-    public Guid SaleId { get; private set; }
-    public virtual Sale? Sale { get; set; }
-
-    [Required(ErrorMessage = "O valor do pagamento é obrigatório.")]
-    public double Amount { get; private set; }
-
-    [Column("Method")]
-    [Required(ErrorMessage = "O método de pagamento é obrigatório.")]
-    public PaymentMethod PaymentMethod { get; private set; }
+    public virtual Order Order { get; private set; } = null!;
 
     public override string Preposition => "o";
     public override string Singular => "pagamento";
     public override string Plural => "pagamentos";
 
-    public void Delete() => IsActive = false;
-    public void Reactivate() => IsActive = true;
+    private Payment() { }
 
-    private Payment() : base() { }
-
-    public Payment(CreatePaymentDto dto) : base()
+    public Payment(QuickSalePaymentDto dto)
     {
-        SaleId = dto.SaleId;
-        Amount = (double)dto.Amount;
-        PaymentMethod = dto.PaymentMethod;
+        Method = dto.Method;
+        Amount = dto.Amount;
     }
 }

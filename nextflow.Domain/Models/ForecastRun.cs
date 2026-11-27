@@ -1,77 +1,93 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
+using Nextflow.Domain.Dtos.Forecasts;
 using Nextflow.Domain.Enums;
-using Nextflow.Domain.Models.Base;
 
 namespace Nextflow.Domain.Models;
 
-/// <summary>Execução (análise) de previsão de demanda.</summary>
-[Table("forecast_runs")]
+/// <summary>
+/// Uma análise de previsão (RN-DF18, RN-DF23). Nasce <c>Running</c>; o motor (F3.2) define o horizonte automático (RN-DF17),
+/// acompanha os lotes da IA e fecha como <c>Completed</c>, <c>CompletedWithoutAi</c> ou <c>Failed</c>. As datas vêm do
+/// <c>IBusinessClock</c>: <see cref="ReferenceDate"/> é o dia de negócio da análise.
+/// </summary>
 public class ForecastRun : BaseModel
 {
-    [ForeignKey("users"), Required(ErrorMessage = "O Usuário é obrigatório.")]
-    public Guid RequestedByUserId { get; private set; }
-    public virtual User? RequestedByUser { get; private set; }
-
-    [Range(1, 3, ErrorMessage = "O horizonte deve estar entre 1 e 3 meses.")]
-    public int HorizonMonths { get; private set; }
-
-    public ForecastRunStatus Status { get; private set; } = ForecastRunStatus.Completed;
-
+    public ForecastTriggerEnum Trigger { get; private set; }
+    public Guid? RequestedById { get; private set; }
+    /// <summary>Zero enquanto o motor ainda não leu os prazos de entrega; depois, de 1 a 6 (RN-DF17).</summary>
+    public short HorizonMonths { get; private set; }
+    public ForecastRunStatusEnum Status { get; private set; } = ForecastRunStatusEnum.Running;
+    public DateOnly ReferenceDate { get; private set; }
+    public DateTime StartedAt { get; private set; }
+    public DateTime? FinishedAt { get; private set; }
+    public int? DurationMs { get; private set; }
     public string? AiProvider { get; private set; }
     public string? AiModel { get; private set; }
-
-    /// <summary>Resumo geral em pt-BR (da IA ou de template).</summary>
     public string? Summary { get; private set; }
-
-    /// <summary>Motivo do fallback/falha.</summary>
     public string? ErrorMessage { get; private set; }
-
-    /// <summary>Payload enviado à IA (auditoria).</summary>
-    public string? InputSnapshotJson { get; private set; }
-
-    public int DurationMs { get; private set; }
     public int ProductsAnalyzed { get; private set; }
+    public int ProductsSentToAi { get; private set; }
+    public int BatchesTotal { get; private set; }
+    public int BatchesCompleted { get; private set; }
+    public int BatchesFailed { get; private set; }
 
-    public virtual ICollection<ForecastRecommendation> Recommendations { get; set; } = [];
-    public virtual ICollection<ForecastProjection> Projections { get; set; } = [];
+    public virtual User? RequestedBy { get; private set; }
+    public virtual ICollection<ForecastAiBatch> Batches { get; private set; } = [];
+    public virtual ICollection<ForecastRecommendation> Recommendations { get; private set; } = [];
+    public virtual ICollection<ForecastProjection> Projections { get; private set; } = [];
 
     public override string Preposition => "a";
     public override string Singular => "análise de previsão";
     public override string Plural => "análises de previsão";
 
-    private ForecastRun() : base() { }
+    private ForecastRun() { }
 
-    public ForecastRun(Guid requestedByUserId, int horizonMonths) : base()
+    public ForecastRun(StartForecastRunDto dto, DateOnly referenceDate, DateTime startedAtUtc)
     {
-        RequestedByUserId = requestedByUserId;
+        Trigger = dto.Trigger;
+        RequestedById = dto.RequestedById;
+        ReferenceDate = referenceDate;
+        StartedAt = startedAtUtc;
+    }
+
+    public bool IsRunning => Status == ForecastRunStatusEnum.Running;
+
+    /// <summary>Resultado do cálculo antes da IA: horizonte, produtos cobertos e quantos lotes serão enviados.</summary>
+    public void BeginAnalysis(short horizonMonths, int productsAnalyzed, int productsSentToAi, int batchesTotal)
+    {
         HorizonMonths = horizonMonths;
+        ProductsAnalyzed = productsAnalyzed;
+        ProductsSentToAi = productsSentToAi;
+        BatchesTotal = batchesTotal;
     }
 
-    public void SetAiInfo(string? aiProvider, string? aiModel)
+    /// <summary>Progresso dos lotes ("Lote 3 de 8", T-DF2).</summary>
+    public void RecordBatch(bool completed)
     {
-        AiProvider = aiProvider;
-        AiModel = aiModel;
+        if (completed)
+            BatchesCompleted++;
+        else
+            BatchesFailed++;
     }
 
-    public void SetInputSnapshot(string? inputSnapshotJson)
-    {
-        InputSnapshotJson = inputSnapshotJson;
-    }
-
-    public void Complete(ForecastRunStatus status, string? summary, string? errorMessage, int durationMs, int productsAnalyzed)
+    public void Complete(ForecastRunStatusEnum status, string summary, string? errorMessage, string? aiProvider, string? aiModel, DateTime finishedAtUtc)
     {
         Status = status;
         Summary = summary;
         ErrorMessage = errorMessage;
-        DurationMs = durationMs;
-        ProductsAnalyzed = productsAnalyzed;
+        AiProvider = aiProvider;
+        AiModel = aiModel;
+        Finish(finishedAtUtc);
     }
 
-    public void Fail(string errorMessage, int durationMs)
+    public void Fail(string errorMessage, DateTime finishedAtUtc)
     {
-        Status = ForecastRunStatus.Failed;
+        Status = ForecastRunStatusEnum.Failed;
         ErrorMessage = errorMessage;
-        DurationMs = durationMs;
+        Finish(finishedAtUtc);
+    }
+
+    private void Finish(DateTime finishedAtUtc)
+    {
+        FinishedAt = finishedAtUtc;
+        DurationMs = (int)Math.Max(0, (finishedAtUtc - StartedAt).TotalMilliseconds);
     }
 }

@@ -1,52 +1,58 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Dtos;
+using Nextflow.Domain.Dtos.Stock;
 using Nextflow.Domain.Enums;
-using Nextflow.Domain.Models.Base;
 
 namespace Nextflow.Domain.Models;
 
-[Table("stock_movements")]
+/// <summary>
+/// Linha do livro-razão de estoque (ADR 0007). Imutável: nada muda depois de criada e nada é apagado (RN-CE14); correção é
+/// um movimento novo. <see cref="Quantity"/> leva o sinal (entrada positiva, saída negativa), para o saldo ser a soma direta
+/// das movimentações (RN-CE01).
+/// </summary>
 public class StockMovement : BaseModel
 {
-    [ForeignKey("product"), Required(ErrorMessage = "O Produto é obrigatório.")]
-    public Guid ProductId { get; private set; }
-    public virtual Product? Product { get; set; }
+    public Guid VariantId { get; private set; }
+    public Guid LocationId { get; private set; }
+    public Guid? LotId { get; private set; }
+    public MovementTypeEnum Type { get; private set; }
+    public MovementReasonEnum Reason { get; private set; }
+    public decimal Quantity { get; private set; }
 
-    [Required(ErrorMessage = "A quantidade é obrigatória."), Range(0.01, double.MaxValue, ErrorMessage = "A quantidade deve ser maior que zero.")]
-    public double Quantity { get; private set; }
+    /// <summary>Entrada: o custo informado. Saída: o custo médio da variação no momento, quando houver.</summary>
+    public decimal? UnitCost { get; private set; }
 
-    [Required(ErrorMessage = "O tipo de movimento é obrigatório.")]
-    public MovementType MovementType { get; private set; }
-
-    [StringLength(255, ErrorMessage = "A descrição não pode exceder 255 caracteres.")]
-    public string? Description { get; private set; } = string.Empty;
-
-    [ForeignKey("user"), Required(ErrorMessage = "O Usuário é obrigatório.")]
+    public decimal BalanceAfter { get; private set; }
+    public SourceTypeEnum SourceType { get; private set; }
+    public Guid? SourceId { get; private set; }
     public Guid UserId { get; private set; }
-    public virtual User? User { get; set; }
+    public string? Note { get; private set; }
 
-    [Required(ErrorMessage = "A cotação é obrigatória."), Range(0.0, double.MaxValue, ErrorMessage = "A cotação não pode ser negativa.")]
-    public decimal Quote { get; private set; }
+    public virtual ProductVariant Variant { get; private set; } = null!;
+    public virtual StockLocation Location { get; private set; } = null!;
+    public virtual Lot? Lot { get; private set; }
+    public virtual User User { get; private set; } = null!;
 
     public override string Preposition => "a";
-    public override string Singular => "movimentação de estoque";
-    public override string Plural => "movimentações de estoque";
+    public override string Singular => "movimentação";
+    public override string Plural => "movimentações";
 
-    private StockMovement() : base() { }
+    private StockMovement() { }
 
-    public StockMovement(CreateStockMovementDto dto) : base()
+    public StockMovement(StockDocumentDto document, StockLineDto line, decimal? unitCost, decimal balanceAfter)
     {
-        ProductId = dto.ProductId;
-        Quantity = dto.Quantity;
-        MovementType = dto.MovementType;
-        Description = dto.Description;
-        UserId = dto.UserId;
-        Quote = dto.Quote ?? 0;
+        VariantId = line.VariantId;
+        LocationId = line.LocationId;
+        LotId = line.LotId;
+        Type = line.Type;
+        Reason = line.Reason;
+        Quantity = Signed(line);
+        UnitCost = unitCost;
+        BalanceAfter = balanceAfter;
+        SourceType = document.SourceType;
+        SourceId = document.SourceId;
+        UserId = document.UserId;
+        Note = string.IsNullOrWhiteSpace(document.Note) ? null : document.Note.Trim();
     }
 
-    public void SetQuote(decimal quote)
-    {
-        Quote = quote;
-    }
+    /// <summary>Quantidade com o sinal do sentido: é o que o saldo soma.</summary>
+    public static decimal Signed(StockLineDto line) => line.Type == MovementTypeEnum.Out ? -line.Quantity : line.Quantity;
 }

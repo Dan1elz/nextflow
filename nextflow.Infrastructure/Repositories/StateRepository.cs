@@ -1,9 +1,7 @@
-﻿using Nextflow.Infrastructure.Database;
-using Nextflow.Infrastructure.Repositories.Base;
-using Nextflow.Domain.Interfaces.Repositories;
+using Nextflow.Domain.Interfaces.Infrastructure.Repositories;
 using Nextflow.Domain.Models;
+using Nextflow.Infrastructure.Database;
 
 namespace Nextflow.Infrastructure.Repositories;
 
-public class StateRepository(AppDbContext context) : BaseRepository<State>(context), IStateRepository
-{ }
+public class StateRepository(AppDbContext context) : BaseRepository<State>(context), IStateRepository;

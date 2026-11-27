@@ -1,54 +1,23 @@
-﻿using Nextflow.Domain.Interfaces.Models;
-
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Models.Base;
-
 namespace Nextflow.Domain.Models;
 
-[Table("category_products")]
-public class CategoryProduct : BaseModel, IDeletable
+/// <summary>Vínculo categoria × produto. O produto pode estar em várias categorias, de qualquer nível (RN-CE23).</summary>
+public class CategoryProduct : BaseModel
 {
-    [ForeignKey("categories"), Required(ErrorMessage = "A Categoria Ã© obrigatÃ³ria.")]
     public Guid CategoryId { get; private set; }
-    public virtual Category? Category { get; set; }
-
-    [ForeignKey("products"), Required(ErrorMessage = "O Produto Ã© obrigatÃ³rio.")]
     public Guid ProductId { get; private set; }
-    public virtual Product? Product { get; set; }
 
-    public DateTime? UpdateAt { get; private set; }
-    public bool IsActive { get; set; } = true;
+    public virtual Category Category { get; private set; } = null!;
+    public virtual Product Product { get; private set; } = null!;
 
-    public void Update()
+    public override string Preposition => "o";
+    public override string Singular => "vínculo de categoria";
+    public override string Plural => "vínculos de categoria";
+
+    private CategoryProduct() { }
+
+    public CategoryProduct(Guid categoryId, Guid productId)
     {
-        UpdateAt = DateTime.UtcNow;
-    }
-    public void Delete()
-    {
-        IsActive = false;
-        UpdateAt = DateTime.UtcNow;
-    }
-    public void Reactivate()
-    {
-        if (!IsActive)
-        {
-            IsActive = true;
-            UpdateAt = DateTime.UtcNow;
-        }
-    }
-
-    public override string Preposition => "a";
-    public override string Singular => "categoria do produto";
-    public override string Plural => "categorias dos produtos";
-
-    private CategoryProduct() : base() { }
-
-    public CategoryProduct(CreateCategoryProductDto dto) : base()
-    {
-        CategoryId = dto.CategoryId;
-        ProductId = dto.ProductId;
+        CategoryId = categoryId;
+        ProductId = productId;
     }
 }
-

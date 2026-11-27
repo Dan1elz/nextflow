@@ -1,54 +1,51 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Interfaces.Models;
-using Nextflow.Domain.Models.Base;
+using Nextflow.Domain.Dtos.Categories;
+using Nextflow.Domain.Interfaces.Domain.Models;
+
 namespace Nextflow.Domain.Models;
 
-[Table("categories")]
-public class Category : BaseModel, IUpdatable<UpdateCategoryDto>, IDeletable
+/// <summary>Categoria de produto, com autorreferência limitada a 2 níveis no use case (RN-CE23).</summary>
+public class Category : BaseModel, IDeletable, IUpdatable<CategoryRequestDto>
 {
-    [StringLength(100, ErrorMessage = "A DescriÃ§Ã£o deve ter no maximo 100 caracteres")]
-    [Required(ErrorMessage = "A DescriÃ§Ã£o Ã© obrigatÃ³ria")]
-    public string Description { get; private set; } = string.Empty;
-    public virtual ICollection<CategoryProduct> CategoryProducts { get; set; } = [];
+    public Guid? ParentId { get; private set; }
+    public string Name { get; private set; } = string.Empty;
+    public string? Description { get; private set; }
+    public bool IsActive { get; private set; } = true;
+    public DateTime? UpdatedAt { get; private set; }
 
-    public DateTime? UpdateAt { get; private set; }
-    public bool IsActive { get; set; } = true;
-
-    public void Update()
-    {
-        UpdateAt = DateTime.UtcNow;
-    }
-    public void Delete()
-    {
-        IsActive = false;
-        UpdateAt = DateTime.UtcNow;
-    }
-    public void Reactivate()
-    {
-        if (!IsActive)
-        {
-            IsActive = true;
-            UpdateAt = DateTime.UtcNow;
-        }
-    }
+    public virtual Category? Parent { get; private set; }
+    public virtual ICollection<Category> Children { get; private set; } = [];
+    public virtual ICollection<CategoryProduct> Products { get; private set; } = [];
 
     public override string Preposition => "a";
     public override string Singular => "categoria";
     public override string Plural => "categorias";
 
-    private Category() : base() { }
+    private Category() { }
 
-    public Category(CreateCategoryDto dto) : base()
+    public Category(CategoryRequestDto dto) => Apply(dto);
+
+    public void Update(CategoryRequestDto dto)
     {
-        Description = dto.Description;
+        Apply(dto);
+        UpdatedAt = DateTime.UtcNow;
     }
 
-    public void Update(UpdateCategoryDto dto)
+    public void Delete()
     {
-        Description = dto.Description;
-        Update();
+        IsActive = false;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    public void Reactivate()
+    {
+        IsActive = true;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    private void Apply(CategoryRequestDto dto)
+    {
+        ParentId = dto.ParentId;
+        Name = dto.Name.Trim();
+        Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim();
     }
 }
-

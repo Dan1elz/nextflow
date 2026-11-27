@@ -1,89 +1,35 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Interfaces.UseCases.Base;
+using Nextflow.Domain.Dtos.Addresses;
+using Nextflow.Domain.Interfaces.Application.UseCases.Base;
 using Nextflow.Domain.Models;
-using Nextflow.Attributes;
-using Nextflow.Domain.Enums;
 using Nextflow.Utils;
-using Nextflow.Domain.Interfaces.UseCases;
 
 namespace Nextflow.Controllers;
 
-[Route("api/[controller]")]
-[ApiController]
 [Authorize]
+[Route("api/addresses")]
 public class AddressesController(
-    ICreateUseCase<CreateAddressDto, AddressResponseDto> createUseCase,
-    IUpdateUseCase<UpdateAddressDto, AddressResponseDto> updateUseCase,
-    IDeleteUseCase<Address> deleteUseCase,
-    IGetAllUseCase<Address, AddressResponseDto> getAllAddresssUseCase,
-    IGetByIdUseCase<AddressResponseDto> getAddressByIdUseCase,
-    IResolveAddressFromCepUseCase resolveAddressFromCepUseCase
-) : ControllerBase
+    IGetAllUseCase<Address, AddressResponseDto> getAllUseCase,
+    ICreateUseCase<AddressRequestDto, AddressResponseDto> createUseCase,
+    IUpdateUseCase<UpdateAddressRequestDto, AddressResponseDto> updateUseCase,
+    IDeleteUseCase<Address> deleteUseCase) : ApiController
 {
+    [HttpGet]
+    public async Task<IActionResult> GetAll(
+        [FromQuery] int offset = 0, [FromQuery] int limit = 20, [FromQuery] string? filters = null,
+        [FromQuery] string? sort = null, [FromQuery] string? order = null, CancellationToken ct = default)
+        => Handle(await getAllUseCase.Execute(offset, limit, FilterHelper.Parse(filters), sort, order, ct));
+
     [HttpPost]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Create([FromBody] CreateAddressDto dto, CancellationToken ct)
-    {
-        var createdAddress = await createUseCase.Execute(dto, ct);
-        return CreatedAtAction(nameof(GetById), new { id = createdAddress.Id }, createdAddress);
-    }
+    public async Task<IActionResult> Create([FromBody] AddressRequestDto dto, CancellationToken ct)
+        => HandleCreated(await createUseCase.Execute(dto, ct));
 
     [HttpPut("{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Update([FromRoute] Guid id, [FromBody] UpdateAddressDto dto, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<AddressResponseDto>
-        {
-            Status = 200,
-            Message = "Endereço atualizado com sucesso.",
-            Data = await updateUseCase.Execute(id, dto, ct)
-        });
-    }
+    public async Task<IActionResult> Update(Guid id, [FromBody] UpdateAddressRequestDto dto, CancellationToken ct)
+        => Handle(await updateUseCase.Execute(id, dto, ct));
 
     [HttpDelete("{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Delete([FromRoute] Guid id, CancellationToken ct)
-    {
-        await deleteUseCase.Execute(id, ct);
-
-        return NoContent();
-    }
-
-    [Authorize]
-    [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] int offset = 0, [FromQuery] int limit = 10, [FromQuery] string? filters = null, CancellationToken ct = default)
-    {
-        var filtersDict = FilterHelper.EnsureDefault(FilterHelper.Parse(filters), "isActive", "true");
-        return Ok(new ApiResponse<ApiResponseTable<AddressResponseDto>>
-        {
-            Status = 200,
-            Message = "Endereços encontrados com sucesso.",
-            Data = await getAllAddresssUseCase.Execute(offset, limit, filtersDict, ct)
-        });
-    }
-
-    [Authorize]
-    [HttpGet("{id:guid}")]
-    public async Task<IActionResult> GetById([FromRoute] Guid id, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<AddressResponseDto>
-        {
-            Status = 200,
-            Message = "Endereço encontrado com sucesso.",
-            Data = await getAddressByIdUseCase.Execute(id, ct)
-        });
-    }
-
-    [HttpPost("resolve-from-cep")]
-    public async Task<IActionResult> ResolveFromCep([FromBody] ResolveAddressFromCepDto dto, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<ResolveAddressFromCepResponseDto>
-        {
-            Status = 200,
-            Message = "Localidade resolvida com sucesso.",
-            Data = await resolveAddressFromCepUseCase.Execute(dto, ct)
-        });
-    }
+    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+        => HandleNoContent(await deleteUseCase.Execute(id, UserId, ct));
 }

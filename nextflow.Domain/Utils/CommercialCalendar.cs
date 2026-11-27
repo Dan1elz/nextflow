@@ -6,6 +6,7 @@ public sealed record CommercialEvent(string Name, DateOnly Date);
 /// <summary>
 /// Calendário comercial calculado por ano (sem tabela fixa): Páscoa (algoritmo de Meeus/Jones/Butcher),
 /// Dia das Mães, Dia dos Namorados, Dia dos Pais, Dia das Crianças, Black Friday e Natal.
+/// Portado de <c>nextflow/nextflow.Domain/Utils/CommercialCalendar.cs</c>, sem mudar os cálculos.
 /// </summary>
 public static class CommercialCalendar
 {
@@ -80,7 +81,8 @@ public static class CommercialCalendar
         return [.. events.OrderBy(e => e.Date)];
     }
 
-    private static DateOnly NthWeekdayOfMonth(int year, int month, DayOfWeek dayOfWeek, int n)
+    /// <summary>Enésimo dia da semana do mês (<paramref name="n"/> de 1 a 4 existe em todo mês; RN-CE41).</summary>
+    public static DateOnly NthWeekdayOfMonth(int year, int month, DayOfWeek dayOfWeek, int n)
     {
         var first = new DateOnly(year, month, 1);
         var offset = ((int)dayOfWeek - (int)first.DayOfWeek + 7) % 7;

@@ -1,47 +1,41 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Models.Base;
+using Nextflow.Domain.Dtos.DerivedData;
 
 namespace Nextflow.Domain.Models;
 
 /// <summary>
-/// Agregado mensal de vendas confirmadas por produto (cache de cálculo, reconstruído a cada geração de previsão).
+/// Vendas de um produto num mês de negócio, derivadas das vendas pagas e do saldo diário (F3.1, DER-4). Nunca editada pela
+/// API: o recálculo apaga e recria a tabela inteira.
 /// </summary>
-[Table("product_sales_monthly")]
 public class ProductSalesMonthly : BaseModel
 {
-    [ForeignKey("products"), Required(ErrorMessage = "O Produto é obrigatório.")]
     public Guid ProductId { get; private set; }
-    public virtual Product? Product { get; private set; }
-
-    public int Year { get; private set; }
-
-    [Range(1, 12, ErrorMessage = "O mês deve estar entre 1 e 12.")]
-    public int Month { get; private set; }
-
+    public short Year { get; private set; }
+    public short Month { get; private set; }
     public decimal QuantitySold { get; private set; }
-
-    /// <summary>Σ UnitPrice × Quantity − Discount.</summary>
+    public decimal QuantitySoldOnPromo { get; private set; }
+    public short DaysOutOfStock { get; private set; }
+    public decimal LostDemandQty { get; private set; }
+    public decimal AvgPrice { get; private set; }
     public decimal Revenue { get; private set; }
 
-    public int OrdersCount { get; private set; }
-
-    public DateTime UpdatedAt { get; private set; }
+    public virtual Product Product { get; private set; } = null!;
 
     public override string Preposition => "a";
     public override string Singular => "venda mensal do produto";
-    public override string Plural => "vendas mensais dos produtos";
+    public override string Plural => "vendas mensais do produto";
 
-    private ProductSalesMonthly() : base() { }
+    private ProductSalesMonthly() { }
 
-    public ProductSalesMonthly(Guid productId, int year, int month, decimal quantitySold, decimal revenue, int ordersCount) : base()
+    public ProductSalesMonthly(ProductSalesMonthlyDto dto)
     {
-        ProductId = productId;
-        Year = year;
-        Month = month;
-        QuantitySold = quantitySold;
-        Revenue = revenue;
-        OrdersCount = ordersCount;
-        UpdatedAt = DateTime.UtcNow;
+        ProductId = dto.ProductId;
+        Year = dto.Year;
+        Month = dto.Month;
+        QuantitySold = dto.QuantitySold;
+        QuantitySoldOnPromo = dto.QuantitySoldOnPromo;
+        DaysOutOfStock = dto.DaysOutOfStock;
+        LostDemandQty = dto.LostDemandQty;
+        AvgPrice = dto.AvgPrice;
+        Revenue = dto.Revenue;
     }
 }

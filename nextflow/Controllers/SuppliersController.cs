@@ -1,92 +1,56 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Nextflow.Attributes;
 using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Enums;
-using Nextflow.Domain.Interfaces.UseCases.Base;
+using Nextflow.Domain.Dtos.Suppliers;
+using Nextflow.Domain.Interfaces.Application.UseCases.Base;
 using Nextflow.Domain.Models;
 using Nextflow.Utils;
 
 namespace Nextflow.Controllers;
 
-[Route("api/[controller]")]
-[ApiController]
 [Authorize]
+[Route("api/suppliers")]
 public class SuppliersController(
-    ICreateUseCase<CreateSupplierDto, SupplierResponseDto> createUseCase,
-    IUpdateUseCase<UpdateSupplierDto, SupplierResponseDto> updateUseCase,
+    IGetAllUseCase<Supplier, SupplierListItemDto> getAllUseCase,
+    IGetByIdUseCase<Supplier, SupplierResponseDto> getByIdUseCase,
+    IGetByIdUseCase<Supplier, List<SupplierProductDto>> getProductsUseCase,
+    IGetOptionsUseCase<Supplier, Option> getOptionsUseCase,
+    ICreateUseCase<SupplierRequestDto, SupplierResponseDto> createUseCase,
+    IUpdateUseCase<SupplierRequestDto, SupplierResponseDto> updateUseCase,
     IDeleteUseCase<Supplier> deleteUseCase,
-    IReactivateUseCase<Supplier> reactivateSupplierUseCase,
-    IGetAllUseCase<Supplier, SupplierResponseDto> getAllSuppliersUseCase,
-    IGetByIdUseCase<SupplierResponseDto> getSupplierByIdUseCase
-) : ControllerBase
+    IReactivateUseCase<Supplier> reactivateUseCase) : ApiController
 {
-    [HttpPost]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Create([FromBody] CreateSupplierDto? dto, CancellationToken ct)
-    {
-        if (dto is null)
-            return BadRequest("O corpo da requisição é obrigatório. Envie um JSON com Name e CNPJ.");
-        var createdSupplier = await createUseCase.Execute(dto, ct);
-        return CreatedAtAction(nameof(GetById), new { id = createdSupplier.Id }, createdSupplier);
-    }
-
-    [HttpPut("{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Update([FromRoute] Guid id, [FromBody] UpdateSupplierDto dto, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<SupplierResponseDto>
-        {
-            Status = 200,
-            Message = "Fornecedor atualizado com sucesso.",
-            Data = await updateUseCase.Execute(id, dto, ct)
-        });
-    }
-
-    [HttpDelete("{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Delete([FromRoute] Guid id, CancellationToken ct)
-    {
-        await deleteUseCase.Execute(id, ct);
-
-        return NoContent();
-    }
-
-    [HttpPatch("reactivate/{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Reactivate([FromRoute] Guid id, CancellationToken ct)
-    {
-        await reactivateSupplierUseCase.Execute(id, ct);
-
-        return Ok(new ApiResponseMessage
-        {
-            Status = 200,
-            Message = "Fornecedor reativado com sucesso.",
-        });
-    }
-
     [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] int offset = 0, [FromQuery] int limit = 10, [FromQuery] string? filters = null, CancellationToken ct = default)
-    {
-        var filtersDict = FilterHelper.Parse(filters);
-        return Ok(new ApiResponse<ApiResponseTable<SupplierResponseDto>>
-        {
-            Status = 200,
-            Message = "Fornecedor encontrados com sucesso.",
-            Data = await getAllSuppliersUseCase.Execute(offset, limit, filtersDict, ct)
-        });
-    }
+    public async Task<IActionResult> GetAll(
+        [FromQuery] int offset = 0, [FromQuery] int limit = 20, [FromQuery] string? filters = null,
+        [FromQuery] string? sort = null, [FromQuery] string? order = null, CancellationToken ct = default)
+        => Handle(await getAllUseCase.Execute(offset, limit, FilterHelper.Parse(filters), sort, order, ct));
+
+    [HttpGet("options")]
+    public async Task<IActionResult> Options([FromQuery] string? search = null, CancellationToken ct = default)
+        => Handle(await getOptionsUseCase.Execute(search, null, ct));
 
     [HttpGet("{id:guid}")]
-    public async Task<IActionResult> GetById([FromRoute] Guid id, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<SupplierResponseDto>
-        {
-            Status = 200,
-            Message = "Fornecedor encontrado com sucesso.",
-            Data = await getSupplierByIdUseCase.Execute(id, ct)
-        });
-    }
+    public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
+        => Handle(await getByIdUseCase.Execute(id, ct));
+
+    [HttpGet("{id:guid}/products")]
+    public async Task<IActionResult> Products(Guid id, CancellationToken ct)
+        => Handle(await getProductsUseCase.Execute(id, ct));
+
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] SupplierRequestDto dto, CancellationToken ct)
+        => HandleCreated(await createUseCase.Execute(dto, ct));
+
+    [HttpPut("{id:guid}")]
+    public async Task<IActionResult> Update(Guid id, [FromBody] SupplierRequestDto dto, CancellationToken ct)
+        => Handle(await updateUseCase.Execute(id, dto, ct));
+
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+        => HandleNoContent(await deleteUseCase.Execute(id, UserId, ct));
+
+    [HttpPatch("{id:guid}/reactivate")]
+    public async Task<IActionResult> Reactivate(Guid id, CancellationToken ct)
+        => HandleNoContent(await reactivateUseCase.Execute(id, UserId, ct));
 }
-
-

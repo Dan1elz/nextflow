@@ -1,19 +1,31 @@
-using Nextflow.Domain.Interfaces.Utils;
+using Nextflow.Domain.Interfaces.Application.Services;
 using Nextflow.Domain.Models;
 
 namespace Nextflow.Application.Services;
 
-public class ProductPricingService : IProductPricingService
+/// <summary>
+/// Preço efetivo = preço de tabela com a promoção vigente, se houver (RN-VD02, RN-VD12). Pela RN-VD11 há no máximo uma
+/// vigente por variação; se o banco tiver duas, vale o maior desconto.
+/// </summary>
+public class ProductPricingService(IBusinessClock clock) : IProductPricingService
 {
-    public Promotion? GetActivePromotion(Product product, DateOnly date)
+    public decimal GetEffectivePrice(ProductVariant variant)
+        => GetActivePromotion(variant) is { } promotion
+            ? GetPromotionalPrice(variant.Price, promotion.DiscountPercent)
+            : variant.Price;
+
+    public Promotion? GetActivePromotion(ProductVariant variant)
     {
-        ArgumentNullException.ThrowIfNull(product);
-        return product.GetActivePromotion(date);
+        if (variant.Product == null)
+            return null;
+
+        var today = clock.Today;
+        return variant.Product.Promotions
+            .Where(p => p.AppliesTo(variant.Id) && p.IsCurrentOn(today))
+            .OrderByDescending(p => p.DiscountPercent)
+            .FirstOrDefault();
     }
 
-    public decimal GetEffectivePrice(Product product, DateOnly date)
-    {
-        ArgumentNullException.ThrowIfNull(product);
-        return GetActivePromotion(product, date)?.CalculatePromotionalPrice(product.Price) ?? product.Price;
-    }
+    public decimal GetPromotionalPrice(decimal listPrice, decimal discountPercent)
+        => Math.Round(listPrice * (100m - discountPercent) / 100m, 2, MidpointRounding.AwayFromZero);
 }

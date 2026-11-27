@@ -1,82 +1,71 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Nextflow.Application.Utils;
-using Nextflow.Attributes;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Enums;
-using Nextflow.Domain.Interfaces.UseCases;
+using Nextflow.Domain.Dtos.PurchaseOrders;
+using Nextflow.Domain.Interfaces.Application.UseCases;
+using Nextflow.Domain.Interfaces.Application.UseCases.Base;
 using Nextflow.Domain.Models;
-using Nextflow.Domain.Interfaces.UseCases.Base;
 using Nextflow.Utils;
 
 namespace Nextflow.Controllers;
 
-[Route("api/[controller]")]
-[ApiController]
+/// <summary>Pedido de compra (T-CP1 a T-CP5).</summary>
 [Authorize]
+[Route("api/purchase-orders")]
 public class PurchaseOrdersController(
-    ICreateUseCase<CreatePurchaseOrderDto, PurchaseOrderResponseDto> createUseCase,
-    IGetAllUseCase<PurchaseOrder, PurchaseOrderResponseDto> getAllUseCase,
-    IGetByIdUseCase<PurchaseOrderResponseDto> getByIdUseCase,
-    IUpdateUseCase<UpdatePurchaseOrderDto, PurchaseOrderResponseDto> updateUseCase,
-    IDeleteUseCase<PurchaseOrder> deleteUseCase
-) : ControllerBase
+    IGetPurchaseOrdersUseCase getAllUseCase,
+    IGetByIdUseCase<PurchaseOrder, PurchaseOrderDetailDto> getByIdUseCase,
+    IGetPurchaseOrderFormUseCase getFormUseCase,
+    IGetPurchaseItemSuggestionUseCase getItemSuggestionUseCase,
+    IGetPurchaseVariantOptionsUseCase getVariantOptionsUseCase,
+    ICreateUseCase<SavePurchaseOrderDto, PurchaseOrderDetailDto> createUseCase,
+    IUpdateUseCase<SavePurchaseOrderDto, PurchaseOrderDetailDto> updateUseCase,
+    ISendPurchaseOrderUseCase sendUseCase,
+    ICancelPurchaseOrderUseCase cancelUseCase,
+    IReceivePurchaseOrderUseCase receiveUseCase) : ApiController
 {
-    [HttpPost]
-    public async Task<IActionResult> Create([FromBody] CreatePurchaseOrderDto dto, CancellationToken ct)
-    {
-        var result = await createUseCase.Execute(dto, ct);
-        return CreatedAtAction(nameof(GetById), new { id = result.Id }, result);
-    }
-
     [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] int offset = 0, [FromQuery] int limit = 10, [FromQuery] string? filters = null, CancellationToken ct = default)
-    {
-        var filtersDict = FilterHelper.Parse(filters);
-        var result = await getAllUseCase.Execute(offset, limit, filtersDict, ct);
-        return Ok(new ApiResponse<ApiResponseTable<PurchaseOrderResponseDto>>
-        {
-            Status = 200,
-            Message = "Pedidos de compra recuperados com sucesso.",
-            Data = result
-        });
-    }
+    public async Task<IActionResult> GetAll(
+        [FromQuery] int offset = 0, [FromQuery] int limit = 20, [FromQuery] string? filters = null,
+        [FromQuery] string? sort = null, [FromQuery] string? order = null, [FromQuery] Guid? storeId = null,
+        CancellationToken ct = default)
+        => Handle(await getAllUseCase.Execute(offset, limit, FilterHelper.Parse(filters), sort, order, storeId, ct));
+
+    [HttpGet("variant-options")]
+    public async Task<IActionResult> VariantOptions(
+        [FromQuery] Guid supplierId, [FromQuery] string? search = null, [FromQuery] bool onlyLinked = true,
+        [FromQuery] int limit = 20, CancellationToken ct = default)
+        => Handle(await getVariantOptionsUseCase.Execute(supplierId, search, onlyLinked, limit, ct));
+
+    [HttpGet("item-suggestion")]
+    public async Task<IActionResult> ItemSuggestion(
+        [FromQuery] Guid supplierId, [FromQuery] Guid variantId, [FromQuery] Guid storeId, CancellationToken ct)
+        => Handle(await getItemSuggestionUseCase.Execute(supplierId, variantId, storeId, ct));
 
     [HttpGet("{id:guid}")]
-    public async Task<IActionResult> GetById([FromRoute] Guid id, CancellationToken ct)
-    {
-        var result = await getByIdUseCase.Execute(id, ct);
-        return Ok(new ApiResponse<PurchaseOrderResponseDto>
-        {
-            Status = 200,
-            Message = "Pedido de compra recuperado com sucesso.",
-            Data = result
-        });
-    }
+    public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
+        => Handle(await getByIdUseCase.Execute(id, ct));
+
+    [HttpGet("{id:guid}/form")]
+    public async Task<IActionResult> GetForm(Guid id, CancellationToken ct)
+        => Handle(await getFormUseCase.Execute(id, ct));
+
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] SavePurchaseOrderDto dto, CancellationToken ct)
+        => HandleCreated(await createUseCase.Execute(dto, UserId, ct));
 
     [HttpPut("{id:guid}")]
-    public async Task<IActionResult> Update([FromRoute] Guid id, [FromBody] UpdatePurchaseOrderDto dto, CancellationToken ct)
-    {
-        dto.UserId = TokenHelper.GetUserId(User);
-        var result = await updateUseCase.Execute(id, dto, ct);
-        return Ok(new ApiResponse<PurchaseOrderResponseDto>
-        {
-            Status = 200,
-            Message = "Pedido de compra atualizado com sucesso.",
-            Data = result
-        });
-    }
+    public async Task<IActionResult> Update(Guid id, [FromBody] SavePurchaseOrderDto dto, CancellationToken ct)
+        => Handle(await updateUseCase.Execute(id, dto, UserId, ct));
 
-    [HttpDelete("{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Delete([FromRoute] Guid id, CancellationToken ct)
-    {
-        await deleteUseCase.Execute(id, ct);
-        return Ok(new ApiResponse<string>
-        {
-            Status = 200,
-            Message = "Pedido de compra excluído com sucesso.",
-            Data = string.Empty
-        });
-    }
+    [HttpPost("{id:guid}/send")]
+    public async Task<IActionResult> Send(Guid id, [FromBody] PurchaseOrderVersionDto dto, CancellationToken ct)
+        => Handle(await sendUseCase.Execute(id, dto, ct));
+
+    [HttpPost("{id:guid}/cancel")]
+    public async Task<IActionResult> Cancel(Guid id, [FromBody] CancelPurchaseOrderDto dto, CancellationToken ct)
+        => Handle(await cancelUseCase.Execute(id, dto, ct));
+
+    [HttpPost("{id:guid}/receive")]
+    public async Task<IActionResult> Receive(Guid id, [FromBody] ReceivePurchaseOrderDto dto, CancellationToken ct)
+        => Handle(await receiveUseCase.Execute(id, dto, UserId, ct));
 }

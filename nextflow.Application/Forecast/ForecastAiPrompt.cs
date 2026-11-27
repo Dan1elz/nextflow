@@ -5,18 +5,15 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Nextflow.Domain.Enums;
-using Nextflow.Domain.Utils;
 
 namespace Nextflow.Application.Forecast;
 
 /// <summary>
-/// Prompt, payload (spec 6.3), responseSchema (spec 6.4) e leitura da resposta da IA para a previsão de demanda.
+/// Prompt, payload (spec 6.3), schema de resposta (spec 6.4) e leitura da resposta da IA. A IA só prioriza e explica o que o
+/// cálculo já decidiu (ADR 0005): os guardrails em <see cref="ForecastGuardrails"/> garantem os limites (RN-DF10 a RN-DF12).
 /// </summary>
 public static partial class ForecastAiPrompt
 {
-    /// <summary>Máximo de produtos enviados à IA (candidatos Comprar/Promover primeiro, depois maiores receitas).</summary>
-    public const int MaxProducts = 40;
-
     public const string ActionBuy = "Comprar";
     public const string ActionPromote = "Promover";
     public const string ActionHold = "Manter";
@@ -26,7 +23,7 @@ public static partial class ForecastAiPrompt
 
     private static readonly JsonSerializerOptions PayloadJsonOptions = new()
     {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // mantém acentos legíveis (menos bytes/tokens)
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, // mantém acentos legíveis (menos bytes e tokens)
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,
         WriteIndented = false
     };
@@ -41,9 +38,9 @@ public static partial class ForecastAiPrompt
 
     public const string SystemPrompt = """
         Você é um analista sênior de compras e planejamento de demanda no varejo brasileiro, apoiando o gestor de uma
-        distribuidora/loja dentro de um ERP. Você recebe, em JSON, a previsão de demanda já CALCULADA por um modelo
-        estatístico (sazonalidade por mês, nível recente, estoque, estoque a chegar, prazo de entrega, validade e margem)
-        e deve revisar a sugestão de cada produto, priorizar e explicar em português do Brasil.
+        loja dentro de um ERP. Você recebe, em JSON, a previsão de demanda já CALCULADA por um modelo estatístico
+        (sazonalidade por mês, nível recente, estoque, estoque a chegar, prazo de entrega, validade e margem) e deve revisar a
+        sugestão de cada produto, priorizar e explicar em português do Brasil.
 
         Regras obrigatórias:
         1. Use SOMENTE os números fornecidos. Não invente produtos, vendas, preços, datas ou eventos.
@@ -52,62 +49,116 @@ public static partial class ForecastAiPrompt
            (ex.: evento comercial no horizonte, validade próxima, cobertura muito abaixo do prazo de entrega, baixa temporada).
            A quantidade de compra deve ficar entre 50% e 150% da quantidade calculada; o desconto não pode passar de
            "descontoMaximoPct" nem ficar abaixo de 5; a promoção deve durar de 7 a 45 dias.
-        4. "Comprar" exige necessidade de compra calculada (quantidade calculada > 0). Se não houver, use "Manter" ou "Promover".
-        5. Não sugira "Promover" para produto com "promocaoVigente" preenchida, com "descontoMaximoPct" menor que 5
-           ou que precise de compra.
+        4. "Comprar" exige necessidade de compra calculada (quantidade calculada > 0). Se não houver, use "Manter".
+           Produto "foraDeLinha" ou "foraDaEpoca" nunca é "Comprar".
+        5. "Promover" só quando a "sugestaoCalculada" for "Promover" (excesso em baixa temporada ou validade próxima); nunca para
+           produto com "promocaoVigente" preenchida, com "descontoMaximoPct" menor que 5 ou que precise de compra.
         6. Considere os "eventosComerciais" do horizonte (ex.: Black Friday, Natal, Páscoa, Dia das Mães) e a validade dos produtos.
         7. Prioridade: "Alta" quando há risco de ruptura antes do próximo pico/entrega ou de perda por validade;
            "Media" para ações importantes sem urgência; "Baixa" para o restante. Produtos "Manter" normalmente são "Baixa".
         8. "motivo": no máximo 400 caracteres, direto, citando os números que embasam a decisão (estoque, cobertura em dias,
            prazo de entrega, demanda projetada, índice sazonal, validade, quantidade ou desconto). Se
            "projecaoBaseadaNoAnoAnterior" for true, diga que a projeção é baseada no mesmo período do ano anterior.
-        9. "resumoGeral": no máximo 600 caracteres, com os principais destaques do horizonte (o que comprar primeiro,
-           o que promover e por quê), citando produtos pelo nome.
-        10. Em "Manter", use quantidade, descontoPct e diasPromocao nulos. Em "Comprar", descontoPct e diasPromocao nulos.
-            Em "Promover", quantidade nula e descontoPct em pontos percentuais (ex.: 15 = 15%).
+        9. Em "Manter", use quantidade, descontoPct e diasPromocao nulos. Em "Comprar", descontoPct e diasPromocao nulos.
+           Em "Promover", quantidade nula e descontoPct em pontos percentuais (ex.: 15 = 15%).
+        10. Nunca informe nem altere a confiança: ela é do cálculo.
 
-        Escreva "motivo" e "resumoGeral" em português do Brasil com acentuação e ortografia corretas.
+        Escreva "motivo" em português do Brasil com acentuação e ortografia corretas.
         Responda apenas com o JSON no formato do schema, sem texto adicional.
         """;
 
-    // ------------------------------------------------------------------ payload
+    public const string SummarySystemPrompt = """
+        Você é um analista sênior de compras no varejo brasileiro. Você recebe, em JSON, o resultado já fechado de uma análise
+        de previsão de demanda (contagens por ação e os produtos mais importantes) e escreve o resumo geral para o gestor.
+
+        Regras obrigatórias:
+        1. Use SOMENTE os números e nomes fornecidos. Não invente produtos, vendas ou datas.
+        2. "resumoGeral": no máximo 600 caracteres, em português do Brasil, com os principais destaques do horizonte
+           (o que comprar primeiro, o que promover e por quê), citando produtos pelo nome.
+        3. Considere os "eventosComerciais" do horizonte.
+        Responda apenas com o JSON no formato do schema, sem texto adicional.
+        """;
+
+    // ------------------------------------------------------------------ produtos
 
     /// <summary>
-    /// Seleciona os produtos enviados à IA (com vendas; candidatos Comprar/Promover primeiro, por prioridade;
-    /// depois maiores receitas dos últimos 12 meses; máx. <see cref="MaxProducts"/>).
+    /// Ordena os produtos com venda para a IA (RN-DF09 deixa os sem venda de fora): candidatos Comprar e Promover primeiro, por
+    /// prioridade; depois os maiores faturamentos dos últimos 12 meses. O fatiamento em lotes de N é do orquestrador (RN-DF20).
     /// </summary>
-    public static List<ProductForecastResult> SelectProducts(IEnumerable<ProductForecastResult> results) => results
+    public static List<ProductForecastResult> OrderForAi(IEnumerable<ProductForecastResult> results) => results
         .Where(r => r.HasSales)
-        .OrderBy(r => r.Action == RecommendationAction.Hold ? 1 : 0)
-        .ThenByDescending(r => r.Action == RecommendationAction.Hold ? 0 : (int)r.Priority)
-        .ThenByDescending(r => r.RevenueLast12Months)
-        .ThenBy(r => r.Input.Name)
-        .Take(MaxProducts)
+        .OrderBy(r => r.Action == RecommendationActionEnum.Hold ? 1 : 0)
+        .ThenByDescending(r => r.Action == RecommendationActionEnum.Hold ? 0 : (int)r.Priority)
+        .ThenByDescending(r => r.Input.RevenueLast12Months)
+        .ThenBy(r => r.Input.Name, StringComparer.Ordinal)
         .ToList();
 
-    /// <summary>Monta o payload JSON compacto da seção 6.3 (também gravado em <c>ForecastRun.InputSnapshotJson</c>).</summary>
+    /// <summary>Payload JSON compacto de um lote (spec 6.3).</summary>
     public static string BuildPayload(
         ForecastCalculationContext ctx,
         IReadOnlyList<ProductForecastResult> products,
-        IReadOnlyList<CommercialEvent> events)
+        IReadOnlyList<ForecastEvent> events)
     {
         var payload = new Dictionary<string, object?>
         {
             ["dataReferencia"] = ctx.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             ["horizonteMeses"] = ctx.HorizonMonths,
             ["mesesDoHorizonte"] = ctx.Horizon.Select(m => m.Key).ToList(),
-            ["eventosComerciais"] = events
-                .Select(e => new Dictionary<string, object?>
-                {
-                    ["nome"] = e.Name,
-                    ["data"] = e.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-                })
-                .ToList(),
+            ["eventosComerciais"] = EventsPayload(events),
             ["produtos"] = products.Select(p => BuildProduct(p, ctx)).ToList()
         };
 
         return JsonSerializer.Serialize(payload, PayloadJsonOptions);
     }
+
+    /// <summary>Payload da chamada final de resumo (RN-DF20): contagens e os produtos que mais importam, nunca o lote inteiro de novo.</summary>
+    public static string BuildSummaryPayload(
+        ForecastCalculationContext ctx,
+        IReadOnlyList<(string Name, RecommendationActionEnum Action, RecommendationPriorityEnum Priority, decimal? Quantity, decimal? Discount, string Reason)> decisions,
+        int productsAnalyzed,
+        IReadOnlyList<ForecastEvent> events)
+    {
+        var top = decisions
+            .Where(d => d.Action != RecommendationActionEnum.Hold)
+            .OrderByDescending(d => (int)d.Priority)
+            .ThenBy(d => d.Name, StringComparer.Ordinal)
+            .Take(15)
+            .Select(d => new Dictionary<string, object?>
+            {
+                ["nome"] = d.Name,
+                ["acao"] = ActionLabel(d.Action),
+                ["prioridade"] = PriorityLabel(d.Priority),
+                ["quantidade"] = d.Quantity,
+                ["descontoPct"] = d.Discount,
+                ["motivo"] = Shorten(d.Reason, 200)
+            })
+            .ToList();
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["dataReferencia"] = ctx.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["horizonteMeses"] = ctx.HorizonMonths,
+            ["mesesDoHorizonte"] = ctx.Horizon.Select(m => m.Key).ToList(),
+            ["eventosComerciais"] = EventsPayload(events),
+            ["produtosAnalisados"] = productsAnalyzed,
+            ["comprar"] = decisions.Count(d => d.Action == RecommendationActionEnum.Buy),
+            ["comprarPrioridadeAlta"] = decisions.Count(d => d.Action == RecommendationActionEnum.Buy && d.Priority == RecommendationPriorityEnum.High),
+            ["promover"] = decisions.Count(d => d.Action == RecommendationActionEnum.Promote),
+            ["manter"] = decisions.Count(d => d.Action == RecommendationActionEnum.Hold),
+            ["principais"] = top
+        };
+
+        return JsonSerializer.Serialize(payload, PayloadJsonOptions);
+    }
+
+    private static List<Dictionary<string, object?>> EventsPayload(IReadOnlyList<ForecastEvent> events) => events
+        .Select(e => new Dictionary<string, object?>
+        {
+            ["nome"] = e.Name,
+            ["data"] = e.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["vendaComecaASubirEm"] = e.DemandStartsOn.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+        })
+        .ToList();
 
     private static Dictionary<string, object?> BuildProduct(ProductForecastResult r, ForecastCalculationContext ctx)
     {
@@ -126,13 +177,17 @@ public static partial class ForecastAiPrompt
             ["nome"] = input.Name,
             ["marca"] = input.Brand,
             ["categoria"] = input.ReferenceCategory,
+            ["classeAbc"] = input.AbcClass?.GetApiName(),
             ["estoqueAtual"] = R(input.CurrentStock, 2),
             ["estoqueAChegar"] = R(input.IncomingStock, 2),
             ["estoqueMinimo"] = R(input.MinStock, 2),
             ["leadTimeDias"] = input.LeadTimeDays,
             ["preco"] = R(input.Price, 2),
             ["custo"] = input.CostPrice.HasValue ? R(input.CostPrice.Value, 2) : null,
-            ["validade"] = input.Validity?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["validade"] = input.NextExpiry?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["foraDeLinha"] = input.IsDiscontinued,
+            ["foraDaEpoca"] = r.OffSeasonGuardActive,
+            ["eventosDoProduto"] = input.LinkedEvents,
             ["promocaoVigente"] = input.ActivePromotionDiscountPercent.HasValue
                 ? new Dictionary<string, object?>
                 {
@@ -164,19 +219,17 @@ public static partial class ForecastAiPrompt
     public static string BuildUserPrompt(string payloadJson)
         => "Revise e explique as sugestões calculadas para os produtos abaixo (dados em JSON):\n" + payloadJson;
 
-    // ------------------------------------------------------------------ responseSchema (OpenAPI subset do Gemini)
+    public static string BuildSummaryUserPrompt(string payloadJson)
+        => "Escreva o resumo geral desta análise (dados em JSON):\n" + payloadJson;
 
-    /// <summary>Schema da resposta (seção 6.4) no formato OpenAPI-subset aceito pelo Gemini (tipos em maiúsculas).</summary>
+    // ------------------------------------------------------------------ schemas (OpenAPI subset do Gemini)
+
+    /// <summary>Schema da resposta de um lote (seção 6.4): um item por produto, sem resumo (o resumo vem na chamada final).</summary>
     public static object ResponseSchema { get; } = new Dictionary<string, object>
     {
         ["type"] = "OBJECT",
         ["properties"] = new Dictionary<string, object>
         {
-            ["resumoGeral"] = new Dictionary<string, object>
-            {
-                ["type"] = "STRING",
-                ["description"] = "Resumo geral da análise em pt-BR (até 600 caracteres)."
-            },
             ["recomendacoes"] = new Dictionary<string, object>
             {
                 ["type"] = "ARRAY",
@@ -199,8 +252,24 @@ public static partial class ForecastAiPrompt
                 }
             }
         },
-        ["required"] = new[] { "resumoGeral", "recomendacoes" },
-        ["propertyOrdering"] = new[] { "resumoGeral", "recomendacoes" }
+        ["required"] = new[] { "recomendacoes" },
+        ["propertyOrdering"] = new[] { "recomendacoes" }
+    };
+
+    /// <summary>Schema da chamada final: só o resumo geral.</summary>
+    public static object SummaryResponseSchema { get; } = new Dictionary<string, object>
+    {
+        ["type"] = "OBJECT",
+        ["properties"] = new Dictionary<string, object>
+        {
+            ["resumoGeral"] = new Dictionary<string, object>
+            {
+                ["type"] = "STRING",
+                ["description"] = "Resumo geral da análise em pt-BR (até 600 caracteres)."
+            }
+        },
+        ["required"] = new[] { "resumoGeral" },
+        ["propertyOrdering"] = new[] { "resumoGeral" }
     };
 
     // ------------------------------------------------------------------ resposta
@@ -245,40 +314,41 @@ public static partial class ForecastAiPrompt
     [GeneratedRegex(@"```(?:json)?\s*([\s\S]*?)```", RegexOptions.IgnoreCase)]
     private static partial Regex FenceRegex();
 
-    public static RecommendationAction? ParseAction(string? value) => Normalize(value) switch
+    /// <summary>Lê a ação da IA. Transferir não existe no schema (F3.4b): qualquer outro texto vira nulo e o produto usa o cálculo.</summary>
+    public static RecommendationActionEnum? ParseAction(string? value) => Normalize(value) switch
     {
-        "comprar" or "buy" => RecommendationAction.Buy,
-        "promover" or "promote" => RecommendationAction.Promote,
-        "manter" or "hold" => RecommendationAction.Hold,
+        "comprar" or "buy" => RecommendationActionEnum.Buy,
+        "promover" or "promote" => RecommendationActionEnum.Promote,
+        "manter" or "hold" => RecommendationActionEnum.Hold,
         _ => null
     };
 
-    public static RecommendationPriority? ParsePriority(string? value) => Normalize(value) switch
+    public static RecommendationPriorityEnum? ParsePriority(string? value) => Normalize(value) switch
     {
-        "alta" or "high" => RecommendationPriority.High,
-        "media" or "medium" => RecommendationPriority.Medium,
-        "baixa" or "low" => RecommendationPriority.Low,
+        "alta" or "high" => RecommendationPriorityEnum.High,
+        "media" or "medium" => RecommendationPriorityEnum.Medium,
+        "baixa" or "low" => RecommendationPriorityEnum.Low,
         _ => null
     };
 
-    public static string ActionLabel(RecommendationAction action) => action switch
+    public static string ActionLabel(RecommendationActionEnum action) => action switch
     {
-        RecommendationAction.Buy => ActionBuy,
-        RecommendationAction.Promote => ActionPromote,
+        RecommendationActionEnum.Buy => ActionBuy,
+        RecommendationActionEnum.Promote => ActionPromote,
         _ => ActionHold
     };
 
-    public static string PriorityLabel(RecommendationPriority priority) => priority switch
+    public static string PriorityLabel(RecommendationPriorityEnum priority) => priority switch
     {
-        RecommendationPriority.High => PriorityHigh,
-        RecommendationPriority.Medium => PriorityMedium,
+        RecommendationPriorityEnum.High => PriorityHigh,
+        RecommendationPriorityEnum.Medium => PriorityMedium,
         _ => PriorityLow
     };
 
-    public static string ConfidenceLabel(ForecastConfidence confidence) => confidence switch
+    public static string ConfidenceLabel(ForecastConfidenceEnum confidence) => confidence switch
     {
-        ForecastConfidence.High => "Alta",
-        ForecastConfidence.Medium => "Média",
+        ForecastConfidenceEnum.High => "Alta",
+        ForecastConfidenceEnum.Medium => "Média",
         _ => "Baixa"
     };
 
@@ -287,7 +357,7 @@ public static partial class ForecastAiPrompt
         if (string.IsNullOrWhiteSpace(value))
             return string.Empty;
 
-        // sem string.Normalize (pode não estar disponível com globalização invariante)
+        // Sem string.Normalize (pode não estar disponível com globalização invariante).
         var sb = new StringBuilder(value.Length);
         foreach (var c in value.Trim().ToLowerInvariant())
         {
@@ -305,25 +375,7 @@ public static partial class ForecastAiPrompt
         return sb.ToString();
     }
 
+    private static string Shorten(string value, int max) => value.Length <= max ? value : value[..(max - 1)].TrimEnd() + "…";
+
     private static decimal R(decimal value, int decimals) => Math.Round(value, decimals, MidpointRounding.AwayFromZero);
-}
-
-/// <summary>Resposta da IA (seção 6.4).</summary>
-public sealed class AiForecastResponse
-{
-    public string? ResumoGeral { get; set; }
-    public List<AiRecommendationItem>? Recomendacoes { get; set; }
-}
-
-public sealed class AiRecommendationItem
-{
-    public string? ProdutoId { get; set; }
-    public string? Acao { get; set; }
-    public string? Prioridade { get; set; }
-    public decimal? Quantidade { get; set; }
-    public decimal? DescontoPct { get; set; }
-
-    /// <summary>decimal para tolerar "14.0" vindo do modelo.</summary>
-    public decimal? DiasPromocao { get; set; }
-    public string? Motivo { get; set; }
 }

@@ -1,52 +1,52 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Models.Base;
+using Nextflow.Domain.Dtos.Orders;
 
 namespace Nextflow.Domain.Models;
 
-[Table("order_items")]
+/// <summary>
+/// Item do pedido, sempre de uma variação (RN-CE34). Grava o preço de tabela e o cobrado do dia (RN-VD02/RN-VD19), a
+/// promoção aplicada e o custo médio do momento, base da margem. Total da linha = bruto − desconto em R$ (RN-VD03).
+/// </summary>
 public class OrderItem : BaseModel
 {
-    [ForeignKey("orders"), Required(ErrorMessage = "A Ordem de Venda é obrigatória.")]
     public Guid OrderId { get; private set; }
-    public virtual Order? Order { get; set; }
-
-    [ForeignKey("products"), Required(ErrorMessage = "O Produto é obrigatório.")]
-    public Guid ProductId { get; private set; }
-    public virtual Product? Product { get; set; }
-
-    [Range(0.01, double.MaxValue, ErrorMessage = "A quantidade deve ser maior que zero."), Required(ErrorMessage = "A quantidade é obrigatória.")]
+    /// <summary>Ordem da linha no pedido, a partir de 0.</summary>
+    public int Position { get; private set; }
+    public Guid VariantId { get; private set; }
     public decimal Quantity { get; private set; }
-
-    [Range(0.0, double.MaxValue, ErrorMessage = "O desconto não pode ser negativo."), Required(ErrorMessage = "O desconto é obrigatório.")]
-    public decimal Discount { get; private set; }
-
-    [Range(0.0, double.MaxValue, ErrorMessage = "O preço unitário não pode ser negativo."), Required(ErrorMessage = "O preço unitário é obrigatório.")]
+    public decimal ListPrice { get; private set; }
     public decimal UnitPrice { get; private set; }
+    public decimal Discount { get; private set; }
+    public decimal LineTotal { get; private set; }
+    public Guid? PromotionId { get; private set; }
+    public decimal? UnitCost { get; private set; }
+
+    public virtual Order Order { get; private set; } = null!;
+    public virtual ProductVariant Variant { get; private set; } = null!;
+    public virtual Promotion? Promotion { get; private set; }
 
     public override string Preposition => "o";
-    public override string Singular => "item de pedido";
-    public override string Plural => "itens de pedido";
+    public override string Singular => "item do pedido";
+    public override string Plural => "itens do pedido";
 
-    private OrderItem() : base() { }
+    internal void PlaceAt(int position) => Position = position;
 
-    public OrderItem(CreateOrderItemDto dto) : base()
+    public decimal GrossTotal => GrossOf(UnitPrice, Quantity);
+
+    private OrderItem() { }
+
+    public OrderItem(QuickSaleItemDto dto, ProductVariant variant, decimal unitPrice, Promotion? promotion)
     {
-        OrderId = dto.OrderId;
-        ProductId = dto.ProductId;
+        VariantId = variant.Id;
         Quantity = dto.Quantity;
-        Discount = dto.Discount;
-    }
-
-    public void UpdateDetails(decimal quantity, decimal discount)
-    {
-        Quantity = quantity;
-        Discount = discount;
-    }
-
-    public void SetPricing(decimal unitPrice)
-    {
+        ListPrice = variant.Price;
         UnitPrice = unitPrice;
+        Discount = dto.Discount;
+        PromotionId = promotion?.Id;
+        UnitCost = variant.AverageCost;
+        LineTotal = GrossTotal - Discount;
     }
+
+    /// <summary>Preço × quantidade em duas casas, meio para cima.</summary>
+    public static decimal GrossOf(decimal unitPrice, decimal quantity)
+        => Math.Round(unitPrice * quantity, 2, MidpointRounding.AwayFromZero);
 }

@@ -1,39 +1,59 @@
-using Microsoft.EntityFrameworkCore;
-using Nextflow.Infrastructure.Database;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+using Nextflow.Domain.Dtos.Users;
+using Nextflow.Domain.Interfaces.Infrastructure.Repositories;
+using Nextflow.Domain.Interfaces.Infrastructure.Services;
 using Nextflow.Domain.Models;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Enums;
 
 namespace Nextflow.Infrastructure.Seeders;
 
-public class UsersSeeder(AppDbContext context) : ISeeder
+/// <summary>
+/// Primeiro Admin, para conseguir logar num banco vazio. Só roda se não houver nenhum usuário.
+/// Senha em <c>Seed:Admin:Password</c> (variável <c>Seed__Admin__Password</c>). Sem ela, Development usa a senha de dev,
+/// que é pública no repositório; qualquer outro ambiente não sobe.
+/// </summary>
+public class UsersSeeder(
+    IUserRepository userRepository,
+    IUnitOfWork unitOfWork,
+    IPasswordHasher passwordHasher,
+    IConfiguration configuration,
+    IHostEnvironment environment) : ISeeder
 {
+    public const string AdminEmail = "admin@nextflow.com";
+    private const string DevelopmentPassword = "!Admin123";
+
     public int Order => 10;
 
     public async Task SeedAsync(CancellationToken ct)
     {
-        if (await context.Users.AnyAsync(ct))
-        {
+        if (await userRepository.Exists(_ => true, ct))
             return;
-        }
 
-        var users = new User[]
+        var dto = new UserRequestDto
         {
-            new(new CreateUserDto(){
-                Name = "Admin User",
-                LastName = "Admin",
-                Email = "admin@nextflow.com",
-                CPF = "00000000000",
-                BirthDate = new DateOnly(1990, 1, 1),
-                Password = "!Admin123",
-            })
-            {
-                Role = RoleEnum.Admin
-            },
+            Name = "Admin",
+            LastName = "Nextflow",
+            Cpf = "52998224725",
+            BirthDate = new DateOnly(1990, 1, 1),
+            Email = AdminEmail,
+            Password = ResolvePassword(),
         };
 
-        context.Users.AddRange(users);
+        await userRepository.AddAsync(new User(dto, passwordHasher.Hash(dto.Password)), ct);
+        await unitOfWork.CommitAsync(ct);
+    }
 
-        await context.SaveChangesAsync(ct);
+    private string ResolvePassword()
+    {
+        var password = configuration["Seed:Admin:Password"];
+        if (!string.IsNullOrWhiteSpace(password))
+            return password;
+
+        if (environment.IsDevelopment())
+            return DevelopmentPassword;
+
+        throw new InvalidOperationException(
+            $"A configuração 'Seed:Admin:Password' é obrigatória em '{environment.EnvironmentName}' para criar o primeiro Admin. " +
+            "Configure a variável de ambiente 'Seed__Admin__Password'.");
     }
 }

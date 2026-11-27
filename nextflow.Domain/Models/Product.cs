@@ -1,200 +1,242 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Dtos;
+using Nextflow.Domain.Dtos.Products;
 using Nextflow.Domain.Enums;
-using Nextflow.Domain.Exceptions;
-using Nextflow.Domain.Interfaces.Models;
-using Nextflow.Domain.Models.Base;
-using Nextflow.Domain.Models;
+using Nextflow.Domain.Interfaces.Domain.Models;
 
 namespace Nextflow.Domain.Models;
 
-[Table("products")]
-public class Product : BaseModel, IUpdatable<UpdateProductDto>, IDeletable
+/// <summary>
+/// Agregado do catálogo: dono de atributos, valores e variações, sincronizados no mesmo commit. Tudo é variação: produto
+/// sem grade tem uma variação padrão oculta (RN-CE09, RN-CE48). Não é <c>IUpdatable</c>: salvar pode trocar preço, e o
+/// histórico exige quem alterou e a data (RN-CE25), que não vêm do DTO.
+/// </summary>
+public class Product : BaseModel, IDeletable
 {
-    [ForeignKey("suppliers"), Required(ErrorMessage = "O Fornecedor Ã© obrigatÃ³rio.")]
-    public Guid SupplierId { get; private set; }
-    public virtual Supplier? Supplier { get; set; }
-
-    [Required(ErrorMessage = "O cÃ³digo Ã© obrigatÃ³rio")]
-    public string ProductCode { get; private set; } = string.Empty;
-
-    [Required(ErrorMessage = "O nome Ã© obrigatÃ³rio"), StringLength(100, ErrorMessage = "O nome nÃ£o pode exceder 100 caracteres")]
     public string Name { get; private set; } = string.Empty;
-
-    [Required(ErrorMessage = "A descriÃ§Ã£o Ã© obrigatÃ³ria"), StringLength(500, ErrorMessage = "A descriÃ§Ã£o nÃ£o pode exceder 500 caracteres")]
-    public string Description { get; private set; } = string.Empty;
-
-    [StringLength(255, ErrorMessage = "O caminho da imagem nÃ£o pode exceder 255 caracteres")]
-    /// <summary>Chave do arquivo no storage (ex.: products/{guid}.webp); a URL é montada na leitura.</summary>
-    public string? Image { get; private set; }
-
-    [Required(ErrorMessage = "A quantidade em estoque Ã© obrigatÃ³ria"), Range(0, double.MaxValue, ErrorMessage = "A quantidade em estoque nÃ£o pode ser negativa")]
-    public decimal Quantity { get; private set; }
-
-    [Required(ErrorMessage = "O tipo de unidade Ã© obrigatÃ³rio")]
-    public UnitType UnitType { get; private set; }
-
-    [Required(ErrorMessage = "O preÃ§o Ã© obrigatÃ³rio"), Range(0.0, double.MaxValue, ErrorMessage = "O preÃ§o nÃ£o pode ser negativo")]
-    public decimal Price { get; private set; }
-    public DateOnly? Validity { get; private set; }
-
-    [StringLength(60, ErrorMessage = "A marca não pode exceder 60 caracteres")]
     public string? Brand { get; private set; }
+    public string? Description { get; private set; }
+    public ProductTypeEnum ProductType { get; private set; }
+    public SaleUnitEnum SaleUnit { get; private set; }
+    public short DecimalPlaces { get; private set; }
+    public bool AllowsNegative { get; private set; }
+    public bool HasVariants { get; private set; }
+    public bool TracksLots { get; private set; }
+    public int? ShelfLifeDays { get; private set; }
+    public Guid? CollectionId { get; private set; }
+    public LifecycleEnum Lifecycle { get; private set; } = LifecycleEnum.Active;
+    public DateOnly? LaunchedOn { get; private set; }
+    /// <summary>Mínimo de cada variação em todo local sem mínimo próprio (RN-CE33; substitui o fallback fixo da RN-CE06).</summary>
+    public decimal DefaultMinQuantity { get; private set; }
+    /// <summary>Exceção à política da classe (RN-CE29). Nulo = usa a cobertura alvo da classe ABC.</summary>
+    public int? TargetCoverageDays { get; private set; }
+    /// <summary>Calculada pela análise (F3, RN-CE29); nunca vem do formulário. Nula até a primeira análise.</summary>
+    public AbcClassEnum? AbcClass { get; private set; }
+    public string? ImageKey { get; private set; }
+    public bool IsActive { get; private set; } = true;
+    public DateTime? UpdatedAt { get; private set; }
 
-    [Range(0.0, double.MaxValue, ErrorMessage = "O preço de custo não pode ser negativo")]
-    public decimal? CostPrice { get; private set; }
-
-    [Range(0.0, double.MaxValue, ErrorMessage = "O estoque mínimo não pode ser negativo")]
-    public decimal MinStock { get; private set; }
-
-    public virtual ICollection<StockMovement> StockMovements { get; set; } = [];
-    public virtual ICollection<CategoryProduct> CategoryProducts { get; set; } = [];
-    public virtual ICollection<OrderItem> OrderItems { get; set; } = [];
-    public virtual ICollection<Promotion> Promotions { get; set; } = [];
-
-    public DateTime? UpdateAt { get; private set; }
-    public bool IsActive { get; set; } = true;
-
-    public void Update()
-    {
-        UpdateAt = DateTime.UtcNow;
-    }
-    public void Delete()
-    {
-        IsActive = false;
-        UpdateAt = DateTime.UtcNow;
-    }
-    public void Reactivate()
-    {
-        if (!IsActive)
-        {
-            IsActive = true;
-            UpdateAt = DateTime.UtcNow;
-        }
-    }
+    public virtual Collection? Collection { get; private set; }
+    public virtual ICollection<CategoryProduct> Categories { get; private set; } = [];
+    public virtual ICollection<ProductAttribute> Attributes { get; private set; } = [];
+    public virtual ICollection<ProductVariant> Variants { get; private set; } = [];
+    public virtual ICollection<ProductEvent> Events { get; private set; } = [];
+    public virtual ICollection<ProductSupplier> Suppliers { get; private set; } = [];
+    /// <summary>Promoções do produto inteiro ou de uma variação (T-VD7); o preço efetivo lê as vigentes (RN-VD02).</summary>
+    public virtual ICollection<Promotion> Promotions { get; private set; } = [];
 
     public override string Preposition => "o";
     public override string Singular => "produto";
     public override string Plural => "produtos";
 
-    private Product() : base() { }
+    private Product() { }
 
-    public Product(CreateProductDto dto) : base()
+    public Product(ProductRequestDto dto, Guid changedById, DateOnly today) => Apply(dto, changedById, today);
+
+    public void Update(ProductRequestDto dto, Guid changedById, DateOnly today)
     {
-        SupplierId = dto.SupplierId;
-        ProductCode = dto.ProductCode;
-        Name = dto.Name;
-        Description = dto.Description;
-        Quantity = dto.Quantity;
-        UnitType = dto.UnitType;
-        Price = dto.Price;
-        Validity = dto.Validity;
-        Brand = NormalizeBrand(dto.Brand);
-        CostPrice = dto.CostPrice;
-        MinStock = dto.MinStock;
-    }
-    public void Update(UpdateProductDto dto)
-    {
-        SupplierId = dto.SupplierId;
-        ProductCode = dto.ProductCode;
-        Name = dto.Name;
-        Description = dto.Description;
-        Quantity = dto.Quantity;
-        UnitType = dto.UnitType;
-        Price = dto.Price;
-        Validity = dto.Validity;
-        Brand = NormalizeBrand(dto.Brand);
-        CostPrice = dto.CostPrice;
-        MinStock = dto.MinStock;
-        Update();
+        Apply(dto, changedById, today);
+        UpdatedAt = DateTime.UtcNow;
     }
 
-    /// <summary>Atualiza o custo de referência (último custo), ex.: ao receber um pedido de compra.</summary>
-    public void UpdateCostPrice(decimal costPrice)
+    public void Delete()
     {
-        if (costPrice < 0)
-            throw new BadRequestException("O preço de custo não pode ser negativo.");
+        IsActive = false;
+        UpdatedAt = DateTime.UtcNow;
+    }
 
-        CostPrice = costPrice;
-        Update();
+    public void Reactivate()
+    {
+        IsActive = true;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    public void ChangeLifecycle(LifecycleEnum lifecycle)
+    {
+        Lifecycle = lifecycle;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    /// <summary>Classe ABC calculada pela análise (RN-CE29). Dado derivado: não passa pelo formulário nem muda <c>UpdatedAt</c>.</summary>
+    public void ApplyAbcClass(AbcClassEnum abcClass) => AbcClass = abcClass;
+
+    public void SetImage(string key)
+    {
+        ImageKey = key;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    public void RemoveImage()
+    {
+        ImageKey = null;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    /// <summary>Mínimo efetivo da variação no local: o do local, se houver; senão o padrão do produto (RN-CE33).</summary>
+    public decimal EffectiveMinimum(ProductVariant variant, Guid locationId)
+        => variant.LocationMinimums.FirstOrDefault(m => m.LocationId == locationId)?.MinQuantity ?? DefaultMinQuantity;
+
+    /// <summary>Estoque baixo: disponível abaixo do mínimo efetivo (RN-CE33). Igual ao mínimo ainda não é baixo.</summary>
+    public bool IsBelowMinimum(ProductVariant variant, Guid locationId, decimal available)
+        => available < EffectiveMinimum(variant, locationId);
+
+    private void Apply(ProductRequestDto dto, Guid changedById, DateOnly today)
+    {
+        Name = dto.Name.Trim();
+        Brand = TrimToNull(dto.Brand);
+        Description = TrimToNull(dto.Description);
+        ProductType = dto.ProductType;
+        SaleUnit = dto.SaleUnit;
+        DecimalPlaces = dto.DecimalPlaces;
+        AllowsNegative = dto.AllowsNegative;
+        TracksLots = dto.TracksLots;
+        // Sem controle de lote a vida útil não vale: como RN-CE41, campo fora da regra é gravado como nulo.
+        ShelfLifeDays = dto.TracksLots ? dto.ShelfLifeDays : null;
+        CollectionId = dto.CollectionId;
+        LaunchedOn = dto.LaunchedOn;
+        HasVariants = dto.Attributes.Count > 0;
+        DefaultMinQuantity = dto.DefaultMinQuantity;
+        TargetCoverageDays = dto.TargetCoverageDays;
+
+        SyncCategories(dto.CategoryIds);
+        var valueIds = SyncAttributes(dto.Attributes);
+        var variants = SyncVariants(dto.Variants, valueIds, changedById, today);
+        SyncMinimums(dto.LocationMinimums, variants);
+        SyncEvents(dto.EventIds);
+        SyncSuppliers(dto.Suppliers);
+    }
+
+    private void SyncCategories(List<Guid> categoryIds)
+    {
+        foreach (var link in Categories.Where(link => !categoryIds.Contains(link.CategoryId)).ToList())
+            Categories.Remove(link);
+
+        var linked = Categories.Select(link => link.CategoryId).ToHashSet();
+        foreach (var categoryId in categoryIds.Distinct().Where(id => !linked.Contains(id)))
+            Categories.Add(new CategoryProduct(categoryId, Id));
+    }
+
+    /// <summary>Devolve, para cada chave citável pelas variações (id ou <c>tempKey</c>), o id do valor (RN-CE50).</summary>
+    private Dictionary<string, Guid> SyncAttributes(List<ProductAttributeRequestDto> dtos)
+    {
+        var kept = dtos.Select(dto => dto.Id).ToHashSet();
+        foreach (var attribute in Attributes.Where(attribute => !kept.Contains(attribute.Id)).ToList())
+            Attributes.Remove(attribute);
+
+        var valueIds = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < dtos.Count; index++)
+        {
+            var dto = dtos[index];
+            var attribute = Attributes.FirstOrDefault(a => a.Id == dto.Id);
+            if (attribute is null)
+            {
+                attribute = new ProductAttribute(dto, Id, (short)index);
+                Attributes.Add(attribute);
+            }
+            else
+            {
+                attribute.Update(dto, (short)index);
+            }
+
+            attribute.SyncValues(dto.Values, valueIds);
+        }
+
+        return valueIds;
     }
 
     /// <summary>
-    /// Promoção vigente na data informada, considerando apenas as promoções carregadas em <see cref="Promotions"/>.
-    /// Sem promoções carregadas, retorna null (preço efetivo = <see cref="Price"/>).
+    /// Variação que saiu do formulário é preservada como removida, nunca apagada: ela já tem histórico de preço (RN-CE58).
+    /// A F1.5 recusa a remoção antes de chegar aqui, na regra do use case, quando houver saldo ou movimento.
     /// </summary>
-    public Promotion? GetActivePromotion(DateOnly date) => Promotions
-        .Where(p => p.IsCurrent(date))
-        .OrderByDescending(p => p.DiscountPercent)
-        .ThenByDescending(p => p.CreateAt)
-        .FirstOrDefault();
-
-    /// <summary>Preço com a promoção vigente aplicada (= <see cref="Price"/> se não houver).</summary>
-    public decimal GetEffectivePrice(DateOnly date)
-        => GetActivePromotion(date)?.CalculatePromotionalPrice(Price) ?? Price;
-
-    private static string? NormalizeBrand(string? brand)
-        => string.IsNullOrWhiteSpace(brand) ? null : brand.Trim();
-
-    public void UpdateImage(string? imagePath)
+    /// <returns>As variações gravadas na ordem do formulário: a posição é a chave dos mínimos por local.</returns>
+    private List<ProductVariant> SyncVariants(List<ProductVariantRequestDto> dtos, Dictionary<string, Guid> valueIds, Guid changedById, DateOnly today)
     {
-        Image = imagePath;
-        Update();
-    }
-    public void RemoveImage()
-    {
-        Image = null;
-        Update();
-    }
+        var ordered = new List<ProductVariant>(dtos.Count);
+        var kept = dtos.Select(dto => dto.Id).ToHashSet();
+        foreach (var variant in Variants.Where(variant => variant.RemovedOn == null && !kept.Contains(variant.Id)))
+            variant.Remove(today);
 
-    public void SetMovementStock(StockMovementDto dto)
-    {
-        var quantity = (decimal)dto.Quantity;
-        if (quantity <= 0)
-            throw new BadRequestException("A quantidade movimentada deve ser maior que zero.");
-
-        switch (dto.MovementType)
+        for (var index = 0; index < dtos.Count; index++)
         {
-            case MovementType.Entry:
-            case MovementType.Return:
-                Quantity += quantity;
-                break;
-            case MovementType.Exit:
-            case MovementType.Sales:
-                if (quantity > Quantity)
-                    throw new BadRequestException("A quantidade em estoque nÃ£o pode ser negativa.");
-                Quantity -= quantity;
-                break;
-            case MovementType.Adjustment:
-                Quantity = quantity;
-                break;
-            default:
-                throw new BadRequestException("Tipo de movimento invÃ¡lido.");
+            var dto = dtos[index];
+            var variant = Variants.FirstOrDefault(v => v.Id == dto.Id);
+            if (variant is null)
+            {
+                variant = new ProductVariant(dto, this, (short)index, changedById, today);
+                Variants.Add(variant);
+            }
+            else
+            {
+                variant.Update(dto, (short)index, changedById, today);
+            }
+
+            variant.SyncValues(dto.AttributeValueIds.Select(key => valueIds[key]).ToList());
+            ordered.Add(variant);
+        }
+
+        return ordered;
+    }
+
+    /// <summary>
+    /// Cada mínimo cita a variação pela posição no formulário, que <see cref="SyncVariants"/> resolve para a variação gravada,
+    /// nova ou não. Variação sem mínimo no formulário fica sem nenhum e usa o padrão do produto (RN-CE33).
+    /// </summary>
+    private static void SyncMinimums(List<ProductLocationMinimumDto> minimums, List<ProductVariant> variants)
+    {
+        for (var index = 0; index < variants.Count; index++)
+        {
+            var position = index;
+            variants[index].SyncMinimums(minimums
+                .Where(m => m.VariantIndex == position)
+                .GroupBy(m => m.LocationId)
+                .ToDictionary(g => g.Key, g => g.Last().MinQuantity));
         }
     }
 
-    public void RevertMovementStock(StockMovement movement)
+    private void SyncEvents(List<Guid> eventIds)
     {
-        var quantity = (decimal)movement.Quantity;
+        foreach (var link in Events.Where(link => !eventIds.Contains(link.EventId)).ToList())
+            Events.Remove(link);
 
-        switch (movement.MovementType)
+        var linked = Events.Select(link => link.EventId).ToHashSet();
+        foreach (var eventId in eventIds.Distinct().Where(id => !linked.Contains(id)))
+            Events.Add(new ProductEvent(Id, eventId));
+    }
+
+    /// <summary>Quem saiu é removido; quem fica preserva o id, reconhecido pelo fornecedor, único no produto (RN-CE60).</summary>
+    private void SyncSuppliers(List<ProductSupplierRequestDto> dtos)
+    {
+        var kept = dtos.Select(dto => dto.SupplierId).ToHashSet();
+        foreach (var link in Suppliers.Where(link => !kept.Contains(link.SupplierId)).ToList())
+            Suppliers.Remove(link);
+
+        foreach (var dto in dtos)
         {
-            case MovementType.Entry:
-            case MovementType.Return:
-                if (quantity > Quantity)
-                    throw new BadRequestException("Ao reverter esta entrada, o estoque ficaria negativo.");
-                Quantity -= quantity;
-                break;
-            case MovementType.Exit:
-            case MovementType.Sales:
-                Quantity += quantity;
-                break;
-            case MovementType.Adjustment:
-                throw new BadRequestException("Não é possível reverter movimentações do tipo Ajuste, pois o saldo anterior é desconhecido.");
-            default:
-                throw new BadRequestException("Tipo de movimento inválido.");
+            var link = Suppliers.FirstOrDefault(s => s.SupplierId == dto.SupplierId);
+            if (link is null)
+                Suppliers.Add(new ProductSupplier(dto, Id));
+            else
+                link.Update(dto);
         }
     }
+
+    private static string? TrimToNull(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
 }
-

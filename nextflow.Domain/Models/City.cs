@@ -1,65 +1,35 @@
-﻿using Nextflow.Domain.Interfaces.Models;
-using Nextflow.Domain.Models.Base;
-using Nextflow.Domain.Dtos;
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
+using Nextflow.Domain.Utils;
 
 namespace Nextflow.Domain.Models;
 
-[Table("cities")]
-public class City : BaseModel, IUpdatable<UpdateCityDto>, IDeletable
+/// <summary>Dado de referência, só leitura (decisão 5 de 29/10): municípios do IBGE.</summary>
+public class City : BaseModel
 {
-    [StringLength(100, MinimumLength = 2, ErrorMessage = "O Nome da cidade deve ter no máximo 100 caracteres e no mínimo 2 caracteres."), Required(ErrorMessage = "O Nome da cidade é obrigatório.")]
     public string Name { get; private set; } = string.Empty;
-
-    [StringLength(7, MinimumLength = 7, ErrorMessage = "O código IBGE deve ter no máximo 7 caracteres e no mínimo 7 caracteres."), Required(ErrorMessage = "O código IBGE é obrigatório.")]
     public string IbgeCode { get; private set; } = string.Empty;
-
-    [ForeignKey("states"), Required(ErrorMessage = "Id do estado é obrigatório.")]
     public Guid StateId { get; private set; }
-    public virtual State? State { get; set; }
-    public virtual ICollection<Address> Addresses { get; set; } = [];
 
-    public DateTime? UpdateAt { get; private set; }
-    public bool IsActive { get; set; } = true;
+    /// <summary>Chave de busca do nome (<see cref="SearchKey"/>): sem acento, caixa, espaço nem pontuação.</summary>
+    public string SearchName { get; private set; } = string.Empty;
 
-    public void Update()
-    {
-        UpdateAt = DateTime.UtcNow;
-    }
-    public void Delete()
-    {
-        IsActive = false;
-        UpdateAt = DateTime.UtcNow;
-    }
-    public void Reactivate()
-    {
-        if (!IsActive)
-        {
-            IsActive = true;
-            UpdateAt = DateTime.UtcNow;
-        }
-    }
+    public virtual State State { get; private set; } = null!;
 
     public override string Preposition => "a";
     public override string Singular => "cidade";
     public override string Plural => "cidades";
 
-    private City() : base() { }
+    private City() { }
 
-    public City(CreateCityDto dto) : base()
+    public City(string name, string ibgeCode)
     {
-        Name = dto.Name;
-        IbgeCode = dto.IbgeCode;
-        StateId = dto.StateId;
+        IbgeCode = ibgeCode;
+        Rename(name);
     }
 
-    public void Update(UpdateCityDto dto)
+    /// <summary>Acerta o nome pela base do IBGE (o seeder corrige bancos já carregados) e recalcula a chave de busca.</summary>
+    public void Rename(string name)
     {
-        Name = dto.Name;
-        IbgeCode = dto.IbgeCode;
-        StateId = dto.StateId;
-        Update();
+        Name = name;
+        SearchName = SearchKey.From(name);
     }
 }
-

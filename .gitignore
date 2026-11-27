@@ -6,7 +6,6 @@ out/
 \bin*
 \obj*
 
-*appsettings.json
 obj/Debug/
 
 # User-specific files
@@ -50,8 +49,6 @@ artifacts/
 # Dotnet tools
 .dotnet_toolchain/
 *.global.json
-appsettings.json
-appsettings.*.json
 
 # ASP.NET and MVC-specific
 wwwroot/

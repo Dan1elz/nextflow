@@ -1,94 +1,83 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Dtos;
+using Nextflow.Domain.Dtos.Promotions;
 using Nextflow.Domain.Enums;
-using Nextflow.Domain.Interfaces.Models;
-using Nextflow.Domain.Models.Base;
 
 namespace Nextflow.Domain.Models;
 
-[Table("promotions")]
-public class Promotion : BaseModel, IDeletable
+/// <summary>
+/// Promoção do produto inteiro (<see cref="VariantId"/> nulo) ou de uma variação (T-VD7). Vigente = ativa e hoje entre
+/// início e fim, inclusive; cancelar = inativar (RN-VD12). O status é calculado, nunca gravado.
+/// </summary>
+public class Promotion : BaseModel
 {
-    public const string StatusActive = "active";
-    public const string StatusScheduled = "scheduled";
-    public const string StatusEnded = "ended";
-    public const string StatusCanceled = "canceled";
-
-    [ForeignKey("products"), Required(ErrorMessage = "O Produto é obrigatório.")]
     public Guid ProductId { get; private set; }
-    public virtual Product? Product { get; private set; }
-
-    [Required(ErrorMessage = "O percentual de desconto é obrigatório."), Range(1, 90, ErrorMessage = "O percentual de desconto deve estar entre 1% e 90%.")]
+    public Guid? VariantId { get; private set; }
     public decimal DiscountPercent { get; private set; }
-
-    [Required(ErrorMessage = "A data de início é obrigatória.")]
     public DateOnly StartDate { get; private set; }
-
-    [Required(ErrorMessage = "A data de término é obrigatória.")]
     public DateOnly EndDate { get; private set; }
-
-    [StringLength(255, ErrorMessage = "O motivo não pode exceder 255 caracteres.")]
     public string? Reason { get; private set; }
-
-    [Required(ErrorMessage = "A origem da promoção é obrigatória.")]
-    public PromotionSource Source { get; private set; } = PromotionSource.Manual;
-
+    public PromotionSourceEnum Source { get; private set; } = PromotionSourceEnum.Manual;
+    /// <summary>Recomendação da previsão que originou a promoção; sem FK até a F3.4.</summary>
     public Guid? ForecastRecommendationId { get; private set; }
+    /// <summary>O Admin confirmou o aviso de preço abaixo do custo médio (RN-VD13).</summary>
+    public bool BelowCostConfirmed { get; private set; }
+    public Guid CreatedById { get; private set; }
+    public bool IsActive { get; private set; } = true;
+    public DateTime? CanceledAt { get; private set; }
 
-    [ForeignKey("users"), Required(ErrorMessage = "O Usuário é obrigatório.")]
-    public Guid CreatedByUserId { get; private set; }
-    public virtual User? CreatedByUser { get; private set; }
-
-    public bool IsActive { get; set; } = true;
-    public DateTime? UpdateAt { get; private set; }
+    public virtual Product Product { get; private set; } = null!;
+    public virtual ProductVariant? Variant { get; private set; }
+    public virtual User CreatedBy { get; private set; } = null!;
 
     public override string Preposition => "a";
     public override string Singular => "promoção";
     public override string Plural => "promoções";
 
-    private Promotion() : base() { }
+    private Promotion() { }
 
-    public Promotion(CreatePromotionDto dto) : base()
+    public Promotion(PromotionRequestDto dto, Guid createdById, bool belowCostConfirmed)
     {
         ProductId = dto.ProductId;
+        VariantId = dto.VariantId;
         DiscountPercent = dto.DiscountPercent;
         StartDate = dto.StartDate;
         EndDate = dto.EndDate;
         Reason = string.IsNullOrWhiteSpace(dto.Reason) ? null : dto.Reason.Trim();
-        Source = dto.Source;
-        ForecastRecommendationId = dto.ForecastRecommendationId;
-        CreatedByUserId = dto.CreatedByUserId;
+        CreatedById = createdById;
+        BelowCostConfirmed = belowCostConfirmed;
     }
 
-    public void Delete()
+    /// <summary>Promoção aplicada de uma recomendação "Promover" da previsão (T-DF6, F3.4).</summary>
+    public Promotion(PromotionRequestDto dto, Guid forecastRecommendationId, Guid createdById, bool belowCostConfirmed)
+        : this(dto, createdById, belowCostConfirmed)
+    {
+        Source = PromotionSourceEnum.AiRecommendation;
+        ForecastRecommendationId = forecastRecommendationId;
+    }
+
+    /// <summary>Edição da promoção agendada: o produto fica; escopo, desconto, período e motivo mudam (T-VD7).</summary>
+    public void Reschedule(PromotionRequestDto dto, bool belowCostConfirmed)
+    {
+        VariantId = dto.VariantId;
+        DiscountPercent = dto.DiscountPercent;
+        StartDate = dto.StartDate;
+        EndDate = dto.EndDate;
+        Reason = string.IsNullOrWhiteSpace(dto.Reason) ? null : dto.Reason.Trim();
+        BelowCostConfirmed = belowCostConfirmed;
+    }
+
+    public void Cancel()
     {
         IsActive = false;
-        UpdateAt = DateTime.UtcNow;
+        CanceledAt = DateTime.UtcNow;
     }
 
-    public void Reactivate()
-    {
-        if (!IsActive)
-        {
-            IsActive = true;
-            UpdateAt = DateTime.UtcNow;
-        }
-    }
+    public bool AppliesTo(Guid variantId) => VariantId == null || VariantId == variantId;
 
-    /// <summary>Vigente = ativa e <paramref name="date"/> dentro do período [StartDate, EndDate].</summary>
-    public bool IsCurrent(DateOnly date) => IsActive && StartDate <= date && date <= EndDate;
+    public bool IsCurrentOn(DateOnly today) => IsActive && StartDate <= today && today <= EndDate;
 
-    /// <summary>Status calculado: active | scheduled | ended | canceled.</summary>
-    public string GetStatus(DateOnly today)
-    {
-        if (!IsActive) return StatusCanceled;
-        if (today < StartDate) return StatusScheduled;
-        if (today > EndDate) return StatusEnded;
-        return StatusActive;
-    }
-
-    /// <summary>Preço com o desconto aplicado (arredondado em 2 casas).</summary>
-    public decimal CalculatePromotionalPrice(decimal price)
-        => Math.Round(price * (1 - DiscountPercent / 100m), 2, MidpointRounding.AwayFromZero);
+    public PromotionStatusEnum StatusOn(DateOnly today)
+        => !IsActive ? PromotionStatusEnum.Canceled
+            : today < StartDate ? PromotionStatusEnum.Scheduled
+            : today <= EndDate ? PromotionStatusEnum.Active
+            : PromotionStatusEnum.Ended;
 }

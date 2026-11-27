@@ -1,63 +1,32 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Nextflow.Domain.Interfaces.UseCases;
-using Nextflow.Application.Utils;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Interfaces.UseCases.Base;
-using Nextflow.Domain.Models;
-using Nextflow.Utils;
+using Nextflow.Domain.Dtos.Orders;
+using Nextflow.Domain.Interfaces.Application.UseCases;
 
 namespace Nextflow.Controllers;
 
-[Route("api/[controller]")]
-[ApiController]
+/// <summary>Vendas. F2.1: opções do seletor de venda (T-VD1). F2.4: venda rápida de balcão (T-VD2) e a prévia dela.</summary>
 [Authorize]
+[Route("api/sales")]
 public class SalesController(
-    ICreateSaleUseCase createUseCase,
-    IDeleteSaleUseCase deleteUseCase,
-    IGetAllUseCase<Sale, SaleResponseDto> getAllSalesUseCase,
-    IGetByIdUseCase<SaleResponseDto> getSaleByIdUseCase
-) : ControllerBase
+    IGetVariantSaleOptionsUseCase getVariantOptionsUseCase,
+    ICreateQuickSaleUseCase createQuickSaleUseCase,
+    IPreviewQuickSaleUseCase previewQuickSaleUseCase) : ApiController
 {
-    [HttpPost]
-    public async Task<IActionResult> Create([FromBody] CreateSaleDto dto, CancellationToken ct)
-    {
-        dto.UserId = TokenHelper.GetUserId(this.User);
-        var entity = await createUseCase.Execute(dto, ct);
+    /// <summary>Variações por nome, SKU ou código de barras, com preço efetivo e disponível no local de venda.</summary>
+    [HttpGet("variant-options")]
+    public async Task<IActionResult> GetVariantOptions(
+        [FromQuery] string? search, [FromQuery] Guid storeId, [FromQuery] Guid? locationId = null,
+        [FromQuery] int limit = 20, CancellationToken ct = default)
+        => Handle(await getVariantOptionsUseCase.Execute(search, storeId, locationId, limit, ct));
 
-        return CreatedAtAction(nameof(GetById), new { id = entity.Id }, entity);
-    }
+    /// <summary>Conclui a venda de balcão: pedido Pago e baixa do estoque no local de venda.</summary>
+    [HttpPost("quick")]
+    public async Task<IActionResult> CreateQuick([FromBody] QuickSaleDto dto, CancellationToken ct)
+        => HandleCreated(await createQuickSaleUseCase.Execute(dto, UserId, ct));
 
-    [HttpDelete("{id:guid}")]
-    public async Task<IActionResult> Delete([FromRoute] Guid id, CancellationToken ct)
-    {
-
-        var userId = TokenHelper.GetUserId(this.User);
-        await deleteUseCase.Execute(id, ct, userId);
-
-        return NoContent();
-    }
-
-    [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] int offset = 0, [FromQuery] int limit = 10, [FromQuery] string? filters = null, CancellationToken ct = default)
-    {
-        var filtersDict = FilterHelper.EnsureDefault(FilterHelper.Parse(filters), "isActive", "true");
-        return Ok(new ApiResponse<ApiResponseTable<SaleResponseDto>>
-        {
-            Status = 200,
-            Message = "Vendas recuperadas com sucesso.",
-            Data = await getAllSalesUseCase.Execute(offset, limit, filtersDict, ct)
-        });
-    }
-
-    [HttpGet("{id:guid}")]
-    public async Task<IActionResult> GetById([FromRoute] Guid id, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<SaleResponseDto>
-        {
-            Status = 200,
-            Message = "Venda recuperada com sucesso.",
-            Data = await getSaleByIdUseCase.Execute(id, ct)
-        });
-    }
+    /// <summary>Totais, falta pagar e troco do carrinho como a venda cobraria agora; não grava.</summary>
+    [HttpPost("quick/preview")]
+    public async Task<IActionResult> PreviewQuick([FromBody] QuickSaleDto dto, CancellationToken ct)
+        => Handle(await previewQuickSaleUseCase.Execute(dto, UserId, ct));
 }

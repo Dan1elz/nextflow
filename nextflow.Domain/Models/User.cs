@@ -1,54 +1,81 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Dtos;
+using Nextflow.Domain.Dtos.Auth;
+using Nextflow.Domain.Dtos.Users;
 using Nextflow.Domain.Enums;
-using Nextflow.Domain.Interfaces.Models;
-using Nextflow.Domain.Models.Base;
+using Nextflow.Domain.Interfaces.Domain.Models;
+using Nextflow.Domain.ValueObjects;
 
 namespace Nextflow.Domain.Models;
 
-[Table("users")]
-public class User : Person, IUpdatable<UpdateUserDto>
+public class User : BaseModel, IDeletable, IUpdatable<UpdateUserRequestDto>
 {
-    [StringLength(150, MinimumLength = 5, ErrorMessage = "O Email deve ter no máximo 150 caracteres e no mínimo 5 caracteres."), Required(ErrorMessage = "O Email é obrigatório."), EmailAddress(ErrorMessage = "O Email informado não é válido.")]
-    public string Email { get; set; } = string.Empty;
-    
-    [Required(ErrorMessage = "A Senha é obrigatória.")]
-    public string Password { get; private set; } = string.Empty;
+    public string Name { get; private set; } = string.Empty;
+    public string LastName { get; private set; } = string.Empty;
+    public TaxDocument Cpf { get; private set; } = null!;
+    public DateOnly BirthDate { get; private set; }
+    public string Email { get; private set; } = string.Empty;
+    public string PasswordHash { get; private set; } = string.Empty;
+    public RoleEnum Role { get; private set; } = RoleEnum.Admin;
+    public bool IsActive { get; private set; } = true;
+    public DateTime? LastLoginAt { get; private set; }
+    public DateTime? UpdatedAt { get; private set; }
 
-    [Required]
-    public RoleEnum Role { get; set; } = RoleEnum.User;
-    public string? RefreshToken { get; private set; } = string.Empty;
-    public virtual ICollection<StockMovement> StockMovements { get; set; } = [];
-    public virtual ICollection<Sale> Sales { get; set; } = [];
+    public string FullName => $"{Name} {LastName}".Trim();
 
     public override string Preposition => "o";
     public override string Singular => "usuário";
     public override string Plural => "usuários";
 
-    public User() : base() { }
+    private User() { }
 
-    public User(CreateUserDto dto) : base(dto)
+    /// <summary>Todo usuário nasce Admin enquanto só existir esse perfil (RN-AC04, ADR 0004).</summary>
+    public User(UserRequestDto dto, string passwordHash)
     {
-        Email = dto.Email;
-        Password = BCrypt.Net.BCrypt.HashPassword(dto.Password);
+        Name = dto.Name.Trim();
+        LastName = dto.LastName.Trim();
+        Cpf = TaxDocument.ParseCpf(dto.Cpf);
+        BirthDate = dto.BirthDate;
+        Email = NormalizeEmail(dto.Email);
+        PasswordHash = passwordHash;
+        Role = RoleEnum.Admin;
     }
-    public void Update(UpdateUserDto dto)
+
+    public void Update(UpdateUserRequestDto dto)
     {
-        Email = dto.Email;
-        base.Update(dto);
+        Name = dto.Name.Trim();
+        LastName = dto.LastName.Trim();
+        BirthDate = dto.BirthDate;
+        Email = NormalizeEmail(dto.Email);
+        UpdatedAt = DateTime.UtcNow;
     }
-    public void UpdatePassword(UpdatePasswordDto dto)
+
+    public void UpdateProfile(UpdateProfileRequestDto dto)
     {
-        Password = BCrypt.Net.BCrypt.HashPassword(dto.Password);
-        base.Update();
+        Name = dto.Name.Trim();
+        LastName = dto.LastName.Trim();
+        Email = NormalizeEmail(dto.Email);
+        UpdatedAt = DateTime.UtcNow;
     }
-    public void SetRefreshToken(string token)
+
+    public void ChangePassword(string passwordHash)
     {
-        RefreshToken = token;
+        PasswordHash = passwordHash;
+        UpdatedAt = DateTime.UtcNow;
     }
-    public void RevokeRefreshToken()
+
+    /// <summary>Último acesso (L-AC5), gravado a cada login com sucesso.</summary>
+    public void RegisterLogin(DateTime utcNow) => LastLoginAt = utcNow;
+
+    public void Delete()
     {
-        RefreshToken = null;
+        IsActive = false;
+        UpdatedAt = DateTime.UtcNow;
     }
+
+    public void Reactivate()
+    {
+        IsActive = true;
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    public static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
 }

@@ -1,91 +1,55 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Nextflow.Attributes;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Enums;
-using Nextflow.Domain.Interfaces.UseCases.Base;
+using Nextflow.Domain.Dtos.Clients;
+using Nextflow.Domain.Interfaces.Application.UseCases.Base;
 using Nextflow.Domain.Models;
 using Nextflow.Utils;
 
 namespace Nextflow.Controllers;
 
-[Route("api/[controller]")]
-[ApiController]
 [Authorize]
+[Route("api/clients")]
 public class ClientsController(
-    ICreateUseCase<CreateClientDto, ClientResponseDto> createUseCase,
-    IUpdateUseCase<UpdateClientDto, ClientResponseDto> updateUseCase,
+    IGetAllUseCase<Client, ClientListItemDto> getAllUseCase,
+    IGetByIdUseCase<Client, ClientResponseDto> getByIdUseCase,
+    IGetOptionsUseCase<Client, ClientOptionDto> getOptionsUseCase,
+    ICreateUseCase<ClientRequestDto, ClientResponseDto> createUseCase,
+    ICreateUseCase<QuickCreateClientRequestDto, ClientOptionDto> quickCreateUseCase,
+    IUpdateUseCase<ClientRequestDto, ClientResponseDto> updateUseCase,
     IDeleteUseCase<Client> deleteUseCase,
-    IReactivateUseCase<Client> reactivateClientUseCase,
-    IGetAllUseCase<Client, ClientResponseDto> getAllClientsUseCase,
-    IGetByIdUseCase<ClientResponseDto> getClientByIdUseCase
-) : ControllerBase
+    IReactivateUseCase<Client> reactivateUseCase) : ApiController
 {
+    [HttpGet]
+    public async Task<IActionResult> GetAll(
+        [FromQuery] int offset = 0, [FromQuery] int limit = 20, [FromQuery] string? filters = null,
+        [FromQuery] string? sort = null, [FromQuery] string? order = null, CancellationToken ct = default)
+        => Handle(await getAllUseCase.Execute(offset, limit, FilterHelper.Parse(filters), sort, order, ct));
+
+    [HttpGet("options")]
+    public async Task<IActionResult> Options([FromQuery] string? search = null, CancellationToken ct = default)
+        => Handle(await getOptionsUseCase.Execute(search, null, ct));
+
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
+        => Handle(await getByIdUseCase.Execute(id, ct));
+
     [HttpPost]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Create([FromBody] CreateClientDto dto, CancellationToken ct)
-    {
-        var createdClient = await createUseCase.Execute(dto, ct);
-        return CreatedAtAction(nameof(GetById), new { id = createdClient.Id }, createdClient);
-    }
+    public async Task<IActionResult> Create([FromBody] ClientRequestDto dto, CancellationToken ct)
+        => HandleCreated(await createUseCase.Execute(dto, ct));
+
+    [HttpPost("quick")]
+    public async Task<IActionResult> QuickCreate([FromBody] QuickCreateClientRequestDto dto, CancellationToken ct)
+        => HandleCreated(await quickCreateUseCase.Execute(dto, ct));
 
     [HttpPut("{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Update([FromRoute] Guid id, [FromBody] UpdateClientDto dto, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<ClientResponseDto>
-        {
-            Status = 200,
-            Message = "Cliente atualizado com sucesso.",
-            Data = await updateUseCase.Execute(id, dto, ct)
-        });
-    }
+    public async Task<IActionResult> Update(Guid id, [FromBody] ClientRequestDto dto, CancellationToken ct)
+        => Handle(await updateUseCase.Execute(id, dto, ct));
 
     [HttpDelete("{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Delete([FromRoute] Guid id, CancellationToken ct)
-    {
-        await deleteUseCase.Execute(id, ct);
+    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+        => HandleNoContent(await deleteUseCase.Execute(id, UserId, ct));
 
-        return NoContent();
-    }
-
-    [HttpPatch("reactivate/{id:guid}")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Reactivate([FromRoute] Guid id, CancellationToken ct)
-    {
-        await reactivateClientUseCase.Execute(id, ct);
-
-        return Ok(new ApiResponseMessage
-        {
-            Status = 200,
-            Message = "Cliente reativado com sucesso.",
-        });
-    }
-
-    [Authorize]
-    [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] int offset = 0, [FromQuery] int limit = 10, [FromQuery] string? filters = null, CancellationToken ct = default)
-    {
-        var filtersDict = FilterHelper.Parse(filters);
-        return Ok(new ApiResponse<ApiResponseTable<ClientResponseDto>>
-        {
-            Status = 200,
-            Message = "Clientes encontrados com sucesso.",
-            Data = await getAllClientsUseCase.Execute(offset, limit, filtersDict, ct)
-        });
-    }
-
-    [Authorize]
-    [HttpGet("{id:guid}")]
-    public async Task<IActionResult> GetById([FromRoute] Guid id, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<ClientResponseDto>
-        {
-            Status = 200,
-            Message = "Cliente encontrado com sucesso.",
-            Data = await getClientByIdUseCase.Execute(id, ct)
-        });
-    }
+    [HttpPatch("{id:guid}/reactivate")]
+    public async Task<IActionResult> Reactivate(Guid id, CancellationToken ct)
+        => HandleNoContent(await reactivateUseCase.Execute(id, UserId, ct));
 }
-

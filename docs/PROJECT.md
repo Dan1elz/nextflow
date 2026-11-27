@@ -43,7 +43,7 @@ Configurações registradas no startup:
 | **Swagger** | OpenAPI v1 com suporte Bearer JWT, Newtonsoft.JSON |
 | **Autenticação** | JWT Bearer (`JwtSettings:Key`), sem validação de Issuer/Audience |
 | **DI (Scrutor)** | Scan automático de classes `*UseCase` e `*Repository` como `Scoped` |
-| **Storage** | `IStorageService` → `S3StorageService` (Infrastructure, Singleton) via `AddStorage()`; seção `Storage`. Ver seção 10 |
+| **Storage** | `IFileStorage` → `S3FileStorage` (Infrastructure, Singleton) via `AddStorage()`; seção `Storage`. Ver seção 10 |
 | **Preço efetivo** | `IProductPricingService` → `ProductPricingService` (Scoped, registro manual) |
 | **Health Check** | `/health` com `AddDbContextCheck<AppDbContext>` |
 | **Seeders** | Toda classe `ISeeder` é registrada por Scrutor (Scoped) e o `SeederRunner` executa em ordem (`Order`) após `MigrateAsync()`. Falha de migration ou seeder derruba o startup (sem `catch` silencioso) |
@@ -53,11 +53,16 @@ Configurações registradas no startup:
 
 | Controller | Rota base | Observações |
 |--|--|--|
-| `UsersController` | `/api/users` | Login, CheckAuth, CRUD + reativação |
-| `ClientsController` | `/api/clients` | CRUD + reativação |
-| `SuppliersController` | `/api/suppliers` | CRUD + reativação |
-| `CategoriesController` | `/api/categories` | CRUD com soft delete |
-| `ProductsController` | `/api/products` | CRUD + upload de imagem (FormData) |
+| `AuthController` | `/api/auth` | Login (anônimo), `me` (GET/PUT), `change-password` |
+| `UsersController` | `/api/users` | CRUD + reativação |
+| `ClientsController` | `/api/clients` | CRUD + reativação, `options`, `quick` (cadastro rápido) |
+| `SuppliersController` | `/api/suppliers` | CRUD + reativação, `options` |
+| `StoresController` | `/api/stores` | CRUD + reativação, `options`. Criar loja cria o local "Loja" |
+| `StockLocationsController` | `/api/stock-locations` | Criar, editar, inativar, reativar, `options` |
+| `CategoriesController` | `/api/categories` | CRUD com soft delete, `tree`, `options`. `DELETE ?confirmWarnings=true` confirma inativar com produtos ativos (RN-CE53) |
+| `CollectionsController` | `/api/collections` | CRUD com soft delete + reativação, `options` |
+| `CalendarEventsController` | `/api/calendar-events` | CRUD com soft delete + reativação, `options`. POST sempre cria evento da empresa; nacional só altera a antecedência |
+| `ProductsController` | `/api/products` | CRUD com soft delete + reativação, `form`, `{id}/form`, `{id}/variants`, `{id}/lifecycle`, `POST`/`DELETE {id}/image` (multipart). Sem campo de estoque, custo ou promoção até as fatias donas (contrato T1 a T3) |
 | `StockMovementsController` | `/api/stock-movements` | Criação e listagem |
 | `OrdersController` | `/api/orders` | CRUD + cancel + refund |
 | `SalesController` | `/api/sales` | Criação via checkout |
@@ -65,11 +70,11 @@ Configurações registradas no startup:
 | `PromotionsController` | `/api/promotions` | POST/DELETE (Admin; DELETE = cancelar), GET lista (filtros `productId`, `status`=active\|scheduled\|ended\|canceled, `source`) e GET por id |
 | `ForecastsController` | `/api/forecasts` | Previsão de demanda (spec 7.1): `POST generate` (Admin), `GET latest` (`data` null sem análise), `GET` lista paginada, `GET {id}`, `GET products/{productId}?months=24`, `POST recommendations/purchase` (1 pedido Orçamento por fornecedor), `POST recommendations/{id}/promotion` (Admin), `POST recommendations/{id}/dismiss` (body opcional) |
 | `DashboardController` | `/api/dashboard` | `GET stats` (alerta de estoque usa `MinStock`, fallback 15) |
-| `AddressesController` | `/api/addresses` | CRUD + resolução de CEP |
-| `ContactsController` | `/api/contacts` | CRUD |
-| `CountriesController` | `/api/countries` | CRUD |
-| `StatesController` | `/api/states` | CRUD |
-| `CitiesController` | `/api/cities` | CRUD |
+| `AddressesController` | `/api/addresses` | CRUD de um dono (`ownerType` + `ownerId`) |
+| `ContactsController` | `/api/contacts` | CRUD de um dono (`ownerType` + `ownerId`) |
+| `CountriesController` | `/api/countries` | Só `options` |
+| `StatesController` | `/api/states` | Só `options` |
+| `CitiesController` | `/api/cities` | Só `options` (filtros `stateId`, `ibgeCode`) |
 
 ### 3.3 Middlewares
 
@@ -186,7 +191,7 @@ Configurações registradas no startup:
 ### 4.6 Interfaces
 
 **Models:** `IDeletable`, `IEntityMetadata`, `IUpdatable`
-**Utils:** `IFileData`, `IStorageService`, `IProductPricingService` (preço efetivo com promoção vigente), `IAiClient` (IA generativa: `IsConfigured`, `ProviderName`, `Model`, `GenerateJsonAsync`)
+**Serviços:** `IFileStorage`, `IProductPricingService` (preço efetivo com promoção vigente), `IAiClient` (IA generativa: `IsConfigured`, `ProviderName`, `Model`, `GenerateJsonAsync`)
 **Repositories:** `IBaseRepository<T>` + 24 interfaces específicas (novas: `IPromotionRepository`, `IProductSalesMonthlyRepository` com `DeleteAllAsync`/`AggregateConfirmedSalesAsync`, `IProductSeasonalityRepository`, `IForecastRunRepository`, `IForecastRecommendationRepository`, `IForecastProjectionRepository`)
 **UseCases:** `IBaseUseCase` (em `Base/`) + interfaces específicas (`ICategoryUseCase`, `IOrderUseCase`, `IProductImageUseCase`, `IPurchaseOrderUseCase`, `IResolveAddressFromCepUseCase`, `ISaleUseCase`, `IStockMovementUseCase`, `IUserUseCase`, `IPromotionUseCase` → `ICreatePromotionUseCase`, `IForecastUseCase` → rebuild/generate/latest/product/apply/dismiss). `IUnitOfWork` (transação sobre o contexto do request; impl. `Infrastructure/Database/UnitOfWork.cs`). `IPurchaseOrderRepository` ganhou `GetIncomingStockByProductAsync` e `GetReceivedLeadTimeSamplesAsync`.
 
@@ -284,7 +289,7 @@ Herdam `BaseRepository<T>`. Repositório `UserRepository` tem lógica extra (bus
 
 ### 6.4 Seeders
 
-Implementam `ISeeder` (`Order` + `SeedAsync`), recebem dependências por DI e são idempotentes. Sempre: `UsersSeeder` (10), `CountriesSeeder` (20), `CitiesSeeder` (30, ~770KB de dados). Só com `Seed:Demo:Enabled`: `DemoStoreSeeder` (70) e `ProductImagesSeeder` (80), em `Seeders/Demo/`. Novo seeder = nova classe `ISeeder` com `Order`; não precisa mexer no `Program.cs`.
+Implementam `ISeeder` (`Order` + `SeedAsync`), recebem dependências por DI e são idempotentes. Sempre: `UsersSeeder` (10), `LocationsSeeder` (20, `Seeders/Data/locations.json` embutido). Só com `Seed:Demo:Enabled`: `DemoStoreSeeder` (70) e `DemoPhotosSeeder` (80), em `Seeders/Demo/`. Novo seeder = nova classe `ISeeder` com `Order`; não precisa mexer no `Program.cs`.
 
 **Dados de demonstração** (loja de doces e presentes, 48 SKUs, 36 meses, ~23 mil pedidos, estoque = soma das movimentações): ver `docs/AI_FORECAST_SPEC.md`, seção 8. Flags `Seed:Demo:Enabled` (padrão `false`; `true` no Development e nos compose) e `Seed:Demo:AnchorDate` (vazio = hoje).
 
@@ -320,6 +325,7 @@ JWT_KEY=uma_senha_super_secreta_e_longa_para_o_token_!@#
 AI_PROVIDER=Gemini
 AI_API_KEY=            # vazio = modo sem IA (CompletedWithoutAi)
 AI_MODEL=gemini-flash-latest
+AI_FALLBACK_MODEL=gemini-flash-lite-latest
 AI_TIMEOUT_SECONDS=60
 STORAGE_ROOT_USER=nextflow-admin       # admin do storage (painel em :9001)
 STORAGE_ROOT_PASSWORD=nextflow-admin-secret
@@ -330,7 +336,7 @@ STORAGE_BUCKET_PRIVATE=nextflow-private
 STORAGE_PUBLIC_URL=http://localhost:9000
 ```
 
-Seção `Ai` (`Ai__Provider`, `Ai__ApiKey`, `Ai__Model`, `Ai__TimeoutSeconds`) é repassada pelos compose files a partir das variáveis `AI_*`.
+Seção `Ai` (`Ai__Provider`, `Ai__ApiKey`, `Ai__Model`, `Ai__FallbackModel`, `Ai__TimeoutSeconds`) é repassada pelos compose files a partir das variáveis `AI_*`.
 
 Seção `Storage` (`Storage__Endpoint`, `Storage__PublicUrl`, `Storage__AccessKey`, `Storage__SecretKey`, `Storage__Buckets__Public`, `Storage__Buckets__Private`) é repassada pelos compose files a partir das variáveis `STORAGE_*`. As credenciais de dev ficam em `appsettings.Development.json` (para `dotnet run` fora do Docker).
 
@@ -372,17 +378,17 @@ Arquivos ficam num storage compatível com S3, não em disco. Produto: **Silo** 
 
 | Peça | Onde |
 |--|--|
-| Contrato | `Domain/Interfaces/Utils/IStorageService.cs` (`UploadAsync`, `ExistsAsync`, `DeleteAsync`, `GetPublicUrl`, `GetSignedUrl`) |
+| Contrato | `Domain/Interfaces/Infrastructure/Services/IFileStorage.cs` (`UploadAsync`, `DeleteAsync`, `GetPublicUrl`, `GetSignedUrl`) |
 | Onde cada arquivo mora | `Domain/Utils/StorageFolder.cs` (bucket + prefixo). Hoje: `StorageFolder.ProductImages` = bucket público, prefixo `products/` |
-| Buckets | `Domain/Enums/StorageBucket.cs`: `Public` (leitura anônima por prefixo) e `Private` (só URL assinada) |
-| Implementação | `Infrastructure/Storage/S3StorageService.cs` (AWSSDK.S3, `ForcePathStyle`). Dois clientes: um interno (`Endpoint`) e um que só assina URLs com o endereço público (`PublicUrl`), porque a assinatura inclui o host |
+| Buckets | `Domain/Enums/StorageBucketEnum.cs`: `Public` (leitura anônima por prefixo) e `Private` (só URL assinada) |
+| Implementação | `Infrastructure/Storage/S3FileStorage.cs` (AWSSDK.S3, `ForcePathStyle`). Dois clientes: um interno (`Endpoint`) e um que só assina URLs com o endereço público (`PublicUrl`), porque a assinatura inclui o host |
 | Configuração | `Infrastructure/Storage/StorageSettings.cs` (seção `Storage`), validada no startup |
 | Buckets, acesso e usuário da API | `storage/init.sh`, executado pelo `storage-initial-setup` a cada `up` |
 
 **Regras:**
 - O banco guarda só a **chave** (ex.: `products/3f2a….png`), nunca a URL. A URL é montada na leitura (`GetPublicUrl`), então trocar de domínio não exige migrar dados.
-- Validação do arquivo é do use case (`ImageFileValidator`), não do storage. O `Content-Type` gravado vem da extensão validada.
+- Validação do arquivo é do `UploadFileDtoValidator`, chamado pelo use case, não do storage. O `Content-Type` gravado vem da extensão validada.
 - Consistência banco × storage: na troca de imagem, sobe a nova, grava no banco e só então apaga a antiga; se o banco falhar, a nova é apagada. Na remoção, grava no banco antes de apagar o arquivo. Falha ao apagar arquivo antigo só gera `LogWarning` (sobra um arquivo, a operação do usuário não é desfeita).
 - A API usa um usuário próprio (`STORAGE_ACCESS_KEY`) com política só nos dois buckets, não o admin.
 
-**Novo caso de uso** (ex.: anexos de pedido de compra): criar um `StorageFolder` (ex.: `new(StorageBucket.Private, "purchase-orders")`), validar o arquivo no use case e, se for privado, devolver `GetSignedUrl(...)` com validade curta. Prefixo público novo também precisa de uma linha `mc anonymous set download` no `storage/init.sh`.
+**Novo caso de uso** (ex.: anexos de pedido de compra): criar um `StorageFolder` (ex.: `new(StorageBucketEnum.Private, "purchase-orders")`), validar o arquivo no use case e, se for privado, devolver `GetSignedUrl(...)` com validade curta. Prefixo público novo também precisa de uma linha `mc anonymous set download` no `storage/init.sh`.

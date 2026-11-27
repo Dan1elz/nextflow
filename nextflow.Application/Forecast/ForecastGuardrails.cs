@@ -2,33 +2,12 @@ using Nextflow.Domain.Enums;
 
 namespace Nextflow.Application.Forecast;
 
-/// <summary>Decisão final de um produto (cálculo + IA após guardrails), pronta para virar <c>ForecastRecommendation</c>.</summary>
-public sealed class ForecastDecision
-{
-    public RecommendationAction Action { get; init; }
-    public RecommendationPriority Priority { get; init; }
-    public decimal? SuggestedQuantity { get; init; }
-    public decimal? SuggestedDiscountPercent { get; init; }
-    public int? SuggestedPromotionDays { get; init; }
-    public DateOnly? Deadline { get; init; }
-    public string Reason { get; init; } = string.Empty;
-
-    /// <summary>true quando o motivo/decisão veio da IA (mesmo que ajustado pelos guardrails).</summary>
-    public bool FromAi { get; init; }
-}
-
 /// <summary>
-/// Guardrails obrigatórios (spec 6.5) aplicados à resposta da IA, sempre contra o cálculo determinístico:
-/// <list type="bullet">
-/// <item>produtoId desconhecido → ignorado; produto sem item na resposta → usa o cálculo;</item>
-/// <item>Comprar com necessidade calculada = 0 → rebaixado para Manter (motivo registra o ajuste);</item>
-/// <item>quantidade de compra limitada a [0,5×; 1,5×] da necessidade calculada;</item>
-/// <item>desconto limitado a [5%; desconto máximo]; dias de promoção a [7; 45];</item>
-/// <item>confiança sempre do cálculo.</item>
-/// </list>
-/// Guardrails adicionais (coerência): Promover só quando o cálculo permite (sem promoção vigente, sem necessidade de
-/// compra e margem para ≥ 5%); Manter não substitui uma compra de prioridade Alta do cálculo (risco de ruptura
-/// antes da reposição).
+/// Guardrails obrigatórios (spec 6.5, RN-DF10 a RN-DF12) aplicados à resposta da IA, sempre contra o cálculo determinístico:
+/// produto ausente na resposta usa o cálculo; Comprar sem necessidade calculada vira Manter; quantidade de compra limitada a
+/// [0,5×; 1,5×] da necessidade; desconto limitado a [5%; máximo]; dias de promoção a [7; 45]; confiança sempre do cálculo.
+/// Coerência: Promover só quando o cálculo permite; Manter não substitui uma compra de prioridade Alta do cálculo; a IA nunca
+/// compra produto fora de linha nem de temporada fora da época (o cálculo já suspendeu a compra, então a necessidade é zero).
 /// </summary>
 public static class ForecastGuardrails
 {
@@ -42,13 +21,14 @@ public static class ForecastGuardrails
     public static ForecastDecision FromCalculation(ProductForecastResult calc, string? note = null) => new()
     {
         Action = calc.Action,
-        Priority = calc.Action == RecommendationAction.Hold ? RecommendationPriority.Low : calc.Priority,
+        Priority = calc.Action == RecommendationActionEnum.Hold ? RecommendationPriorityEnum.Low : calc.Priority,
         SuggestedQuantity = calc.SuggestedQuantity,
         SuggestedDiscountPercent = calc.SuggestedDiscountPercent,
         SuggestedPromotionDays = calc.SuggestedPromotionDays,
         Deadline = calc.Deadline,
         Reason = Truncate(string.IsNullOrWhiteSpace(note) ? calc.Reason : $"{note} {calc.Reason}"),
-        FromAi = false
+        FromAi = false,
+        AiAdjusted = false
     };
 
     public static ForecastDecision Apply(ProductForecastResult calc, AiRecommendationItem? ai)
@@ -62,106 +42,122 @@ public static class ForecastGuardrails
 
         var aiPriority = ForecastAiPrompt.ParsePriority(ai.Prioridade) ?? calc.Priority;
         var aiReason = string.IsNullOrWhiteSpace(ai.Motivo) ? null : ai.Motivo.Trim();
-        var unit = PtBr.Unit(calc.Input.UnitType);
+        var unit = PtBr.Unit(calc.Input.SaleUnit);
 
         switch (action.Value)
         {
-            case RecommendationAction.Buy:
-            {
-                if (calc.PurchaseNeed <= 0)
+            case RecommendationActionEnum.Buy:
                 {
-                    var hold = HoldDecision();
-                    var note = $"Ajuste automático: a IA sugeriu comprar, mas o cálculo não indica necessidade de compra " +
-                               $"(estoque de {PtBr.Compact(calc.Input.CurrentStock)} {unit}" +
-                               (calc.Input.IncomingStock > 0 ? $" + {PtBr.Compact(calc.Input.IncomingStock)} a chegar" : "") +
-                               $" para demanda projetada de {PtBr.Compact(calc.ProjectedDemand)} {unit}).";
-                    return Build(hold, $"{note} {aiReason ?? calc.Reason}", fromAi: true);
+                    if (calc.PurchaseNeed <= 0)
+                    {
+                        // RN-DF11: Comprar da IA sem necessidade calculada vira Manter.
+                        var note = $"Ajuste automático: a IA sugeriu comprar, mas o cálculo não indica necessidade de compra " +
+                                   $"(estoque de {PtBr.Compact(calc.Input.CurrentStock)} {unit}" +
+                                   (calc.Input.IncomingStock > 0 ? $" + {PtBr.Compact(calc.Input.IncomingStock)} a chegar" : "") +
+                                   $" para demanda projetada de {PtBr.Compact(calc.ProjectedDemand)} {unit}).";
+                        return Build(calc, HoldDecision(), $"{note} {aiReason ?? calc.Reason}", fromAi: true);
+                    }
+
+                    // RN-DF12: quantidade entre 0,5× e 1,5× da calculada.
+                    var need = calc.PurchaseNeed;
+                    var requested = ai.Quantidade is > 0 ? ai.Quantidade.Value : need;
+                    var clamped = Math.Ceiling(Math.Clamp(requested, MinQuantityFactor * need, MaxQuantityFactor * need));
+                    // RN-CE27/28/30: depois do clamp, a mesma regra do cálculo (vida útil, pedido mínimo e múltiplo do fornecedor).
+                    var quantity = ForecastCalculator.AdjustPurchase(clamped, calc.ShelfLifeDemand, calc.Input.CurrentStock + calc.Input.IncomingStock, calc.Input.MinOrderQty, calc.Input.OrderMultiple);
+                    var reason = aiReason ?? calc.Reason;
+                    if (ai.Quantidade is > 0 && Math.Ceiling(ai.Quantidade.Value) != clamped)
+                        reason += $" (Quantidade ajustada de {PtBr.Compact(ai.Quantidade.Value)} para {PtBr.Compact(clamped)} {unit}: limite de 50% a 150% da necessidade calculada de {PtBr.Compact(need)} {unit}.)";
+                    if (quantity != clamped)
+                        reason += $" (Quantidade final de {PtBr.Compact(quantity)} {unit} pelo pedido mínimo, múltiplo ou vida útil.)";
+
+                    return Build(calc, new ForecastDecision
+                    {
+                        Action = RecommendationActionEnum.Buy,
+                        Priority = aiPriority,
+                        SuggestedQuantity = quantity,
+                        Deadline = calc.Deadline
+                    }, reason, fromAi: true);
                 }
 
-                var need = calc.PurchaseNeed;
-                var requested = ai.Quantidade is > 0 ? ai.Quantidade.Value : need;
-                var quantity = Math.Ceiling(Math.Clamp(requested, MinQuantityFactor * need, MaxQuantityFactor * need));
-                var reason = aiReason ?? calc.Reason;
-                if (ai.Quantidade is > 0 && Math.Ceiling(ai.Quantidade.Value) != quantity)
-                    reason += $" (Quantidade ajustada de {PtBr.Compact(ai.Quantidade.Value)} para {PtBr.Compact(quantity)} {unit}: limite de 50% a 150% da necessidade calculada de {PtBr.Compact(need)} {unit}.)";
-
-                return Build(new ForecastDecision
+            case RecommendationActionEnum.Promote:
                 {
-                    Action = RecommendationAction.Buy,
-                    Priority = aiPriority,
-                    SuggestedQuantity = quantity,
-                    Deadline = calc.Deadline
-                }, reason, fromAi: true, calc);
-            }
+                    // ADR 0005 e RN-DF07: a IA não cria a ação; promover exige o gatilho do cálculo (excesso em baixa temporada ou validade).
+                    if (!calc.CanPromote || calc.PromotionTrigger == PromotionTrigger.None)
+                    {
+                        var why = calc.PurchaseNeed > 0
+                            ? "o cálculo indica necessidade de compra"
+                            : calc.Input.ActivePromotionDiscountPercent.HasValue
+                                ? "o produto já possui promoção vigente"
+                                : !calc.CanPromote
+                                    ? "a margem não permite o desconto mínimo de 5%"
+                                    : "o cálculo não indica excesso em baixa temporada nem validade próxima";
+                        return FromCalculation(calc, $"Ajuste automático: a IA sugeriu promover, mas {why}; mantida a sugestão do cálculo.");
+                    }
 
-            case RecommendationAction.Promote:
-            {
-                if (!calc.CanPromote)
-                {
-                    var why = calc.PurchaseNeed > 0
-                        ? "o cálculo indica necessidade de compra"
-                        : calc.Input.ActivePromotionDiscountPercent.HasValue
-                            ? "o produto já possui promoção vigente"
-                            : "a margem não permite o desconto mínimo de 5%";
-                    return FromCalculation(calc, $"Ajuste automático: a IA sugeriu promover, mas {why}; mantida a sugestão do cálculo.");
+                    var maxDiscount = Math.Clamp(calc.MaxDiscountPercent, ForecastCalculator.MinDiscount * 100m, ForecastCalculator.AbsoluteMaxDiscount * 100m);
+                    var requestedDiscount = NormalizePercent(ai.DescontoPct)
+                        ?? calc.SuggestedDiscountPercent
+                        ?? ForecastCalculator.SuggestedDiscountPercent(calc.MaxDiscountPercent / 100m);
+                    var discount = Math.Round(Math.Clamp(requestedDiscount, ForecastCalculator.MinDiscount * 100m, maxDiscount), 2, MidpointRounding.AwayFromZero);
+
+                    var requestedDays = ai.DiasPromocao is > 0
+                        ? (int)Math.Round(ai.DiasPromocao.Value, MidpointRounding.AwayFromZero)
+                        : calc.SuggestedPromotionDays ?? 21;
+                    var days = Math.Clamp(requestedDays, MinPromotionDays, MaxPromotionDays);
+
+                    var reason = aiReason ?? calc.Reason;
+                    if (NormalizePercent(ai.DescontoPct) is { } asked && Math.Round(asked, 2) != discount)
+                        reason += $" (Desconto ajustado de {PtBr.Percent(asked)} para {PtBr.Percent(discount)}: limite de 5% a {PtBr.Percent(calc.MaxDiscountPercent)}, preservando 10% de margem sobre o custo.)";
+
+                    return Build(calc, new ForecastDecision
+                    {
+                        Action = RecommendationActionEnum.Promote,
+                        Priority = aiPriority,
+                        SuggestedDiscountPercent = discount,
+                        SuggestedPromotionDays = days
+                    }, reason, fromAi: true);
                 }
-
-                var maxDiscount = Math.Max(ForecastCalculator.MinDiscount * 100m, calc.MaxDiscountPercent);
-                var requestedDiscount = NormalizePercent(ai.DescontoPct)
-                    ?? calc.SuggestedDiscountPercent
-                    ?? ForecastCalculator.SuggestedDiscountPercent(calc.MaxDiscountPercent / 100m);
-                var discount = Math.Round(Math.Clamp(requestedDiscount, ForecastCalculator.MinDiscount * 100m, maxDiscount), 2, MidpointRounding.AwayFromZero);
-
-                var requestedDays = ai.DiasPromocao is > 0
-                    ? (int)Math.Round(ai.DiasPromocao.Value, MidpointRounding.AwayFromZero)
-                    : calc.SuggestedPromotionDays ?? 21;
-                var days = Math.Clamp(requestedDays, MinPromotionDays, MaxPromotionDays);
-
-                var reason = aiReason ?? calc.Reason;
-                if (NormalizePercent(ai.DescontoPct) is { } asked && Math.Round(asked, 2) != discount)
-                    reason += $" (Desconto ajustado de {PtBr.Percent(asked)} para {PtBr.Percent(discount)}: limite de 5% a {PtBr.Percent(calc.MaxDiscountPercent)}, preservando 10% de margem sobre o custo.)";
-
-                return Build(new ForecastDecision
-                {
-                    Action = RecommendationAction.Promote,
-                    Priority = aiPriority,
-                    SuggestedDiscountPercent = discount,
-                    SuggestedPromotionDays = days
-                }, reason, fromAi: true, calc);
-            }
 
             default:
-            {
-                if (calc.Action == RecommendationAction.Buy && calc.Priority == RecommendationPriority.High)
-                    return FromCalculation(calc, "Ajuste automático: a IA sugeriu manter, mas a cobertura do estoque é menor que o prazo de entrega; mantida a compra.");
+                {
+                    if (calc.Action == RecommendationActionEnum.Buy && calc.Priority == RecommendationPriorityEnum.High)
+                        return FromCalculation(calc, "Ajuste automático: a IA sugeriu manter, mas a cobertura do estoque é menor que o prazo de entrega; mantida a compra.");
 
-                return Build(HoldDecision(), aiReason ?? calc.Reason, fromAi: aiReason != null, calc);
-            }
+                    return Build(calc, HoldDecision(), aiReason ?? calc.Reason, fromAi: aiReason != null);
+                }
         }
     }
 
     private static ForecastDecision HoldDecision() => new()
     {
-        Action = RecommendationAction.Hold,
-        Priority = RecommendationPriority.Low
+        Action = RecommendationActionEnum.Hold,
+        Priority = RecommendationPriorityEnum.Low
     };
 
-    private static ForecastDecision Build(ForecastDecision decision, string reason, bool fromAi, ProductForecastResult? calc = null)
+    private static ForecastDecision Build(ProductForecastResult calc, ForecastDecision decision, string reason, bool fromAi)
     {
-        // Regra 5b: garante a menção ao "mesmo período do ano anterior" mesmo quando o motivo vem da IA
-        if (calc is { UsedSamePeriodLastYear: true } && !reason.Contains("ano anterior", StringComparison.OrdinalIgnoreCase))
+        // Regra 5b: garante a menção ao "mesmo período do ano anterior" mesmo quando o motivo vem da IA.
+        if (calc.UsedSamePeriodLastYear && !reason.Contains("ano anterior", StringComparison.OrdinalIgnoreCase))
             reason = $"{reason} {ForecastReasonTemplates.SamePeriodSentence(calc)}";
+
+        var priority = decision.Action == RecommendationActionEnum.Hold ? RecommendationPriorityEnum.Low : decision.Priority;
+        var calcPriority = calc.Action == RecommendationActionEnum.Hold ? RecommendationPriorityEnum.Low : calc.Priority;
 
         return new ForecastDecision
         {
             Action = decision.Action,
-            Priority = decision.Action == RecommendationAction.Hold ? RecommendationPriority.Low : decision.Priority,
+            Priority = priority,
             SuggestedQuantity = decision.SuggestedQuantity,
             SuggestedDiscountPercent = decision.SuggestedDiscountPercent,
             SuggestedPromotionDays = decision.SuggestedPromotionDays,
             Deadline = decision.Deadline,
             Reason = Truncate(reason),
-            FromAi = fromAi
+            FromAi = fromAi,
+            AiAdjusted = decision.Action != calc.Action
+                || priority != calcPriority
+                || decision.SuggestedQuantity != calc.SuggestedQuantity
+                || decision.SuggestedDiscountPercent != calc.SuggestedDiscountPercent
+                || decision.SuggestedPromotionDays != calc.SuggestedPromotionDays
         };
     }
 

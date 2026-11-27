@@ -1,136 +1,128 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.ModelBinding;
-using Nextflow.Application.Utils;
-using Nextflow.Attributes;
-using Nextflow.Domain.Dtos;
-using Nextflow.Domain.Enums;
-using Nextflow.Domain.Interfaces.UseCases;
-using Nextflow.Domain.Interfaces.UseCases.Base;
+using Nextflow.Domain.Dtos.Forecasts;
+using Nextflow.Domain.Interfaces.Application.UseCases;
+using Nextflow.Domain.Interfaces.Application.UseCases.Base;
 using Nextflow.Domain.Models;
+using Nextflow.Utils;
 
 namespace Nextflow.Controllers;
 
-/// <summary>Previsão de demanda com IA (spec <c>docs/AI_FORECAST_SPEC.md</c>, seção 7.1).</summary>
-[Route("api/[controller]")]
-[ApiController]
+/// <summary>Previsão de demanda (T-DF2, T-DF9, T-DF10; F3.3): disparo em segundo plano, andamento, histórico, recomendações e precisão.</summary>
 [Authorize]
+[Route("api/forecasts")]
 public class ForecastsController(
     IGenerateForecastUseCase generateUseCase,
-    IGetLatestForecastUseCase getLatestUseCase,
+    IGetLatestForecastUseCase latestUseCase,
+    IGetForecastRunUseCase getRunUseCase,
+    IGetForecastProgressUseCase progressUseCase,
+    IGetForecastBatchesUseCase batchesUseCase,
     IGetAllUseCase<ForecastRun, ForecastRunSummaryDto> getAllUseCase,
-    IGetByIdUseCase<ForecastRunDto> getByIdUseCase,
-    IGetProductForecastUseCase getProductForecastUseCase,
+    IGetForecastRecommendationsUseCase recommendationsUseCase,
+    IGetForecastRecommendationUseCase recommendationUseCase,
+    IGetRecommendationStoreSplitUseCase storeSplitUseCase,
+    IGetPurchaseSuggestionUseCase purchaseSuggestionUseCase,
+    IGetLotPromotionSuggestionUseCase promotionSuggestionUseCase,
+    IGetProductForecastUseCase productForecastUseCase,
     IApplyPurchaseRecommendationsUseCase applyPurchaseUseCase,
     IApplyPromotionRecommendationUseCase applyPromotionUseCase,
-    IDismissRecommendationUseCase dismissUseCase
-) : ControllerBase
+    IDismissRecommendationUseCase dismissUseCase,
+    IApplyTransferRecommendationUseCase applyTransferUseCase,
+    IGetForecastTopUseCase topUseCase,
+    IGetForecastAccuracySummaryUseCase accuracySummaryUseCase,
+    IGetForecastAccuracyProductsUseCase accuracyProductsUseCase) : ApiController
 {
-    /// <summary>Gera uma nova análise (cálculo + IA). Pode levar até ~60s.</summary>
-    [HttpPost("generate")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> Generate([FromBody] GenerateForecastRequestDto dto, CancellationToken ct)
-    {
-        var result = await generateUseCase.Execute(TokenHelper.GetUserId(User), dto, ct);
-        return Ok(new ApiResponse<ForecastRunDto>
-        {
-            Status = 200,
-            Message = result.Status switch
-            {
-                ForecastRunStatus.Completed => "Análise de previsão gerada com sucesso.",
-                ForecastRunStatus.CompletedWithoutAi => "Análise de previsão gerada sem IA (apenas cálculo estatístico).",
-                _ => "Não foi possível gerar a análise de previsão."
-            },
-            Data = result
-        });
-    }
+    /// <summary>Card "Recomendações" do painel (T-DF1, F3.5).</summary>
+    [HttpGet("latest/top")]
+    public async Task<IActionResult> LatestTop([FromQuery] int limit = 5, [FromQuery] Guid? storeId = null, CancellationToken ct = default)
+        => Handle(await topUseCase.Execute(limit, storeId, ct));
 
-    /// <summary>Última análise (data = null quando nunca houve uma).</summary>
-    [HttpGet("latest")]
-    public async Task<IActionResult> GetLatest(CancellationToken ct)
-    {
-        var result = await getLatestUseCase.Execute(ct);
-        return Ok(new ApiResponse<ForecastRunDto?>
-        {
-            Status = 200,
-            Message = result != null ? "Última análise de previsão encontrada com sucesso." : "Nenhuma análise de previsão foi gerada ainda.",
-            Data = result
-        });
-    }
+    // ---------------------------------------------------------------- F3.6c: precisão (T-DF10), só Admin
 
-    [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] int offset = 0, [FromQuery] int limit = 10, CancellationToken ct = default)
-    {
-        return Ok(new ApiResponse<ApiResponseTable<ForecastRunSummaryDto>>
-        {
-            Status = 200,
-            Message = "Análises de previsão encontradas com sucesso.",
-            Data = await getAllUseCase.Execute(Math.Max(0, offset), Math.Clamp(limit, 1, 100), null, ct)
-        });
-    }
+    [HttpGet("accuracy/summary")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> AccuracySummary([FromQuery] int months = 12, CancellationToken ct = default)
+        => Handle(await accuracySummaryUseCase.Execute(months, ct));
 
-    [HttpGet("{id:guid}")]
-    public async Task<IActionResult> GetById([FromRoute] Guid id, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<ForecastRunDto>
-        {
-            Status = 200,
-            Message = "Análise de previsão encontrada com sucesso.",
-            Data = await getByIdUseCase.Execute(id, ct)
-        });
-    }
+    [HttpGet("accuracy/products")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> AccuracyProducts(
+        [FromQuery] int offset = 0, [FromQuery] int limit = 20, [FromQuery] string? filters = null, CancellationToken ct = default)
+        => Handle(await accuracyProductsUseCase.Execute(offset, limit, FilterHelper.Parse(filters), ct));
+
+    // ---------------------------------------------------------------- F3.4: detalhe e ações (T-DF3 a T-DF8)
+
+    [HttpGet("recommendations/{id:guid}")]
+    public async Task<IActionResult> Recommendation(Guid id, [FromQuery] Guid? storeId, CancellationToken ct)
+        => Handle(await recommendationUseCase.Execute(id, storeId, ct));
+
+    // ---------------------------------------------------------------- RN-DF30: sugestão da IA na hora (painel "ver mais")
+
+    /// <summary>Quanto comprar da variação no local; <c>ai=false</c> devolve só o cálculo (sem gastar cota).</summary>
+    [HttpGet("suggestions/purchase")]
+    public async Task<IActionResult> PurchaseSuggestion(
+        [FromQuery] Guid variantId, [FromQuery] Guid locationId, [FromQuery] bool ai = true, CancellationToken ct = default)
+        => Handle(await purchaseSuggestionUseCase.Execute(variantId, locationId, ai, ct));
+
+    /// <summary>Desconto e dias para escoar o lote no local.</summary>
+    [HttpGet("suggestions/promotion")]
+    public async Task<IActionResult> PromotionSuggestion([FromQuery] Guid lotId, [FromQuery] Guid locationId, CancellationToken ct = default)
+        => Handle(await promotionSuggestionUseCase.Execute(lotId, locationId, ct));
+
+    [HttpGet("recommendations/{id:guid}/store-split")]
+    public async Task<IActionResult> StoreSplit(Guid id, CancellationToken ct)
+        => Handle(await storeSplitUseCase.Execute(id, ct));
 
     [HttpGet("products/{productId:guid}")]
-    public async Task<IActionResult> GetProductForecast([FromRoute] Guid productId, [FromQuery] int months = 24, CancellationToken ct = default)
-    {
-        return Ok(new ApiResponse<ProductForecastDto>
-        {
-            Status = 200,
-            Message = "Previsão do produto encontrada com sucesso.",
-            Data = await getProductForecastUseCase.Execute(productId, months, ct)
-        });
-    }
+    public async Task<IActionResult> ProductForecast(Guid productId, [FromQuery] int months = 24, CancellationToken ct = default)
+        => Handle(await productForecastUseCase.Execute(productId, months, ct));
 
-    /// <summary>Aplica recomendações "Comprar": 1 pedido de compra (Orçamento) por fornecedor.</summary>
     [HttpPost("recommendations/purchase")]
-    public async Task<IActionResult> ApplyPurchase([FromBody] ApplyPurchaseRequestDto dto, CancellationToken ct)
-    {
-        var result = await applyPurchaseUseCase.Execute(TokenHelper.GetUserId(User), dto, ct);
-        return Ok(new ApiResponse<ApplyPurchaseResultDto>
-        {
-            Status = 200,
-            Message = result.PurchaseOrders.Count == 1
-                ? "Pedido de compra gerado com sucesso."
-                : $"{result.PurchaseOrders.Count} pedidos de compra gerados com sucesso.",
-            Data = result
-        });
-    }
+    public async Task<IActionResult> ApplyPurchase([FromBody] ApplyPurchaseDto dto, CancellationToken ct)
+        => HandleCreated(await applyPurchaseUseCase.Execute(dto, UserId, ct));
 
-    /// <summary>Aplica uma recomendação "Promover" criando a promoção.</summary>
     [HttpPost("recommendations/{id:guid}/promotion")]
-    [RoleAuthorize(RoleEnum.Admin)]
-    public async Task<IActionResult> ApplyPromotion([FromRoute] Guid id, [FromBody] ApplyPromotionRequestDto dto, CancellationToken ct)
-    {
-        return Ok(new ApiResponse<ForecastRecommendationDto>
-        {
-            Status = 200,
-            Message = "Promoção criada a partir da recomendação com sucesso.",
-            Data = await applyPromotionUseCase.Execute(TokenHelper.GetUserId(User), id, dto, ct)
-        });
-    }
+    public async Task<IActionResult> ApplyPromotion(Guid id, [FromBody] ApplyPromotionDto dto, CancellationToken ct)
+        => HandleCreated(await applyPromotionUseCase.Execute(id, dto, UserId, ct));
 
-    /// <summary>Descarta uma recomendação pendente. Body opcional: <c>{ "reason": "..." }</c>.</summary>
+    [HttpPost("recommendations/{id:guid}/transfer")]
+    public async Task<IActionResult> ApplyTransfer(Guid id, [FromBody] ApplyTransferDto? dto, CancellationToken ct)
+        => HandleCreated(await applyTransferUseCase.Execute(id, dto, UserId, ct));
+
     [HttpPost("recommendations/{id:guid}/dismiss")]
-    public async Task<IActionResult> Dismiss(
-        [FromRoute] Guid id,
-        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] DismissRecommendationRequestDto? dto,
-        CancellationToken ct)
-    {
-        return Ok(new ApiResponse<ForecastRecommendationDto>
-        {
-            Status = 200,
-            Message = "Recomendação descartada com sucesso.",
-            Data = await dismissUseCase.Execute(id, dto?.Reason, ct)
-        });
-    }
+    public async Task<IActionResult> Dismiss(Guid id, [FromBody] DismissRecommendationDto? dto, CancellationToken ct)
+        => Handle(await dismissUseCase.Execute(id, dto, UserId, ct));
+
+    // ---------------------------------------------------------------- F3.3: análise e leitura (T-DF2, T-DF9)
+
+    [HttpPost("generate")]
+    public async Task<IActionResult> Generate(CancellationToken ct)
+        => HandleCreated(await generateUseCase.Execute(UserId, ct));
+
+    [HttpGet("latest")]
+    public async Task<IActionResult> Latest(CancellationToken ct)
+        => Handle(await latestUseCase.Execute(ct));
+
+    [HttpGet]
+    public async Task<IActionResult> GetAll(
+        [FromQuery] int offset = 0, [FromQuery] int limit = 20, [FromQuery] string? filters = null, CancellationToken ct = default)
+        => Handle(await getAllUseCase.Execute(offset, limit, FilterHelper.Parse(filters), ct: ct));
+
+    [HttpGet("{runId:guid}")]
+    public async Task<IActionResult> GetById(Guid runId, CancellationToken ct)
+        => Handle(await getRunUseCase.Execute(runId, ct));
+
+    [HttpGet("{runId:guid}/status")]
+    public async Task<IActionResult> Status(Guid runId, CancellationToken ct)
+        => Handle(await progressUseCase.Execute(runId, ct));
+
+    [HttpGet("{runId:guid}/batches")]
+    public async Task<IActionResult> Batches(Guid runId, CancellationToken ct)
+        => Handle(await batchesUseCase.Execute(runId, ct));
+
+    [HttpGet("{runId:guid}/recommendations")]
+    public async Task<IActionResult> Recommendations(
+        Guid runId, [FromQuery] int offset = 0, [FromQuery] int limit = 20, [FromQuery] string? filters = null,
+        [FromQuery] string? sort = null, [FromQuery] string? order = null, [FromQuery] Guid? storeId = null, CancellationToken ct = default)
+        => Handle(await recommendationsUseCase.Execute(runId, offset, limit, FilterHelper.Parse(filters), sort, order, storeId, ct));
 }

@@ -1,8 +1,6 @@
 namespace Nextflow.Infrastructure.Storage;
 
-/// <summary>
-/// Seção <c>Storage</c> da configuração (env: <c>Storage__Endpoint</c>, <c>Storage__PublicUrl</c>...).
-/// </summary>
+/// <summary>Seção <c>Storage</c> da configuração (env: <c>Storage__Endpoint</c>, <c>Storage__PublicUrl</c>...).</summary>
 public sealed class StorageSettings
 {
     public const string SectionName = "Storage";
@@ -11,8 +9,8 @@ public sealed class StorageSettings
     public string Endpoint { get; set; } = string.Empty;
 
     /// <summary>
-    /// Endereço que o navegador usa (ex.: <c>http://localhost:9000</c>, na VM <c>https://nextflow-s3.zanni.tech</c>).
-    /// Monta as URLs públicas e assina as URLs temporárias: a assinatura inclui o host, então precisa ser exato.
+    /// Endereço que o navegador usa. Monta as URLs públicas e assina as temporárias: a assinatura inclui o host, então
+    /// precisa ser exato.
     /// </summary>
     public string PublicUrl { get; set; } = string.Empty;
 

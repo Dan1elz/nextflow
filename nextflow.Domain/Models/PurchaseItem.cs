@@ -1,41 +1,43 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Models.Base;
+using Nextflow.Domain.Dtos.PurchaseOrders;
 
 namespace Nextflow.Domain.Models;
 
-[Table("purchase_items")]
+/// <summary>Linha do pedido de compra: uma por variação, na unidade de venda (RN-CE30, RN-CE34). Subtotal em centavos.</summary>
 public class PurchaseItem : BaseModel
 {
-    [ForeignKey("purchase_orders"), Required(ErrorMessage = "O Pedido de Compra é obrigatório.")]
     public Guid PurchaseOrderId { get; private set; }
-    public virtual PurchaseOrder? PurchaseOrder { get; private set; }
+    public Guid VariantId { get; private set; }
+    public decimal Quantity { get; private set; }
+    public decimal UnitCost { get; private set; }
+    public decimal Subtotal { get; private set; }
+    public short SortOrder { get; private set; }
 
-    [ForeignKey("products"), Required(ErrorMessage = "O Produto é obrigatório.")]
-    public Guid ProductId { get; private set; }
-    public virtual Product? Product { get; private set; }
+    /// <summary>Custo médio da variação logo após a entrada deste item (T-CP3). Nulo até o recebimento.</summary>
+    public decimal? AverageCostAfter { get; private set; }
 
-    [Required(ErrorMessage = "A quantidade é obrigatória.")]
-    public double Quantity { get; private set; }
-
-    [Required(ErrorMessage = "O desconto é obrigatório.")]
-    public decimal Discount { get; private set; }
-
-    [Required(ErrorMessage = "O preço de custo é obrigatório.")]
-    public decimal CostPrice { get; private set; }
+    public virtual PurchaseOrder PurchaseOrder { get; private set; } = null!;
+    public virtual ProductVariant Variant { get; private set; } = null!;
 
     public override string Preposition => "o";
     public override string Singular => "item do pedido de compra";
     public override string Plural => "itens do pedido de compra";
 
-    private PurchaseItem() : base() { }
+    private PurchaseItem() { }
 
-    public PurchaseItem(Guid purchaseOrderId, Guid productId, double quantity, decimal discount, decimal costPrice) : base()
+    public PurchaseItem(SavePurchaseItemDto dto, Guid purchaseOrderId, short sortOrder)
     {
         PurchaseOrderId = purchaseOrderId;
-        ProductId = productId;
-        Quantity = quantity;
-        Discount = discount;
-        CostPrice = costPrice;
+        Update(dto, sortOrder);
+    }
+
+    public void RecordReceipt(decimal? averageCostAfter) => AverageCostAfter = averageCostAfter;
+
+    public void Update(SavePurchaseItemDto dto, short sortOrder)
+    {
+        VariantId = dto.VariantId;
+        Quantity = dto.Quantity;
+        UnitCost = dto.UnitCost;
+        Subtotal = Math.Round(dto.Quantity * dto.UnitCost, 2, MidpointRounding.AwayFromZero);
+        SortOrder = sortOrder;
     }
 }

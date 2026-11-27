@@ -1,40 +1,31 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Nextflow.Domain.Models.Base;
+using Nextflow.Domain.Dtos.Forecasts;
 
 namespace Nextflow.Domain.Models;
 
-/// <summary>Demanda projetada mês a mês para um produto em uma análise (usada nos gráficos).</summary>
-[Table("forecast_projections")]
+/// <summary>Demanda projetada de um produto num mês (RN-DF19: depois comparada com o vendido). Por produto, como a recomendação (RN-CE16).</summary>
 public class ForecastProjection : BaseModel
 {
-    [ForeignKey("forecast_runs"), Required(ErrorMessage = "A análise de previsão é obrigatória.")]
     public Guid ForecastRunId { get; private set; }
-    public virtual ForecastRun? ForecastRun { get; private set; }
-
-    [ForeignKey("products"), Required(ErrorMessage = "O Produto é obrigatório.")]
     public Guid ProductId { get; private set; }
-    public virtual Product? Product { get; private set; }
-
-    public int Year { get; private set; }
-
-    [Range(1, 12, ErrorMessage = "O mês deve estar entre 1 e 12.")]
-    public int Month { get; private set; }
-
+    public short Year { get; private set; }
+    public short Month { get; private set; }
     public decimal ProjectedQuantity { get; private set; }
 
+    public virtual ForecastRun ForecastRun { get; private set; } = null!;
+    public virtual Product Product { get; private set; } = null!;
+
     public override string Preposition => "a";
-    public override string Singular => "projeção de demanda";
-    public override string Plural => "projeções de demanda";
+    public override string Singular => "projeção";
+    public override string Plural => "projeções";
 
-    private ForecastProjection() : base() { }
+    private ForecastProjection() { }
 
-    public ForecastProjection(Guid forecastRunId, Guid productId, int year, int month, decimal projectedQuantity) : base()
+    public ForecastProjection(NewForecastProjectionDto dto)
     {
-        ForecastRunId = forecastRunId;
-        ProductId = productId;
-        Year = year;
-        Month = month;
-        ProjectedQuantity = projectedQuantity;
+        ForecastRunId = dto.ForecastRunId;
+        ProductId = dto.ProductId;
+        Year = dto.Year;
+        Month = dto.Month;
+        ProjectedQuantity = dto.ProjectedQuantity;
     }
 }

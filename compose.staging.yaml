@@ -78,6 +78,8 @@ services:
     environment:
       ConnectionStrings__DefaultConnection: "Server=postgres;Port=5432;Database=${POSTGRES_DB};User Id=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};Pooling=true;"
       JwtSettings__Key: ${JWT_KEY}
+      # Senha do primeiro Admin (banco vazio). Fora de Development a API não sobe sem ela
+      Seed__Admin__Password: "${SEED_ADMIN_PASSWORD:?defina SEED_ADMIN_PASSWORD, a senha do primeiro Admin}"
       # Seed de demonstração (loja de doces e presentes, 36 meses). AnchorDate vazio = hoje
       Seed__Demo__Enabled: ${SEED_DEMO_ENABLED:-true}
       Seed__Demo__AnchorDate: ${SEED_DEMO_ANCHOR_DATE:-}
@@ -96,6 +98,7 @@ services:
       Ai__ApiKey: ${AI_API_KEY:-}
       Ai__Model: ${AI_MODEL:-gemini-flash-latest}
       Ai__TimeoutSeconds: ${AI_TIMEOUT_SECONDS:-60}
+      Ai__FallbackModel: ${AI_FALLBACK_MODEL:-gemini-flash-lite-latest}
     # Sem "ports": quem recebe de fora é o proxy de borda (nextflow-api.zanni.tech)
     networks:
       # Rede privada: fala com o postgres
